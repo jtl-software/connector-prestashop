@@ -8,9 +8,11 @@ PrestaShop module `jtlconnector` that syncs shop data with JTL-Wawi via the `jtl
 
 ## Read first
 
-- [CLAUDE.md](CLAUDE.md) — mandatory Definition of Done and review process (Copilot + Claude reviewers, zero findings required). Follow it before calling any task complete.
+- [Definition of Done - Review Process](#definition-of-done---review-process) — mandatory (Copilot + Claude reviewers, zero findings required). Follow it before calling any task complete.
 - [.github/copilot-instructions.md](.github/copilot-instructions.md) — architecture, entry points, build, coding standards.
 - [changelog.md](changelog.md) — every fix needs a line under `## unreleased`, format `- CO-XXXX - fix ...`.
+
+@.github/copilot-instructions.md
 
 ## Layout
 
@@ -53,6 +55,28 @@ Binaries are in `lib/bin/`, not `vendor/bin/`. PHPCS does not cover `tests/`.
 - Commit messages: `fix: CO-XXXX ...` / `docs: ...`.
 - Pushing a feature branch triggers an auto-created draft PR (`auto-draft-pr.yaml`); check `gh pr list --head <branch>` before creating one manually.
 - Do not commit the `*.zip` build artifacts in the repo root or `config/config.json`.
+
+## Definition of Done - Review Process
+When working on code in a project, the following review process is MANDATORY before considering and task complete:
+
+1.**Solve the issue 100%** - Implementation must be fully complete
+
+2. **Copilot Review Agent (x2):**
+    - Spawn a copilot review agent to review the current uncommitted changes. Let it provde a honest review. NEVER pipe output to a file - instead, TELL it with the prompt to output its FINDINGS in a file. It will create that file itself. Do NOT ignore its output. If it has findings, fix them All, even if they seems unrelated to your changes. Only re-run once fixes are applied. Only passes when there are zero findings.
+    - Spawn a second copilot review agent to verify the issue itself is solved (if a GitHub issue was given). The copilot review agent CAN access GitHub.
+
+3. **Claude Review Agent (x2):**
+    - Spawn a claude review agent to review the uncommitted code. Same rules as above . it must have zero complaints.
+    - Spawn a second claude review agent to verify the issue-state is resolved (if a GitHub issue was given).
+
+4. **Linting, type checking and tests must pass** for the project (use whatever tools the project defines).
+
+### Review Rules
+
+- Reviewers are NOT to be given a timeout. They take as long as they take.
+- If a reviewer errors out (e.g. "out of tokens), killed, or any other error), it does NOT count as approved. Re-run it.
+- CRITICAL: Never pipe reviewer stdout to a file. Put the instruction to write findings to a log file WITHIN the review propmt itself.
+- You may ONLY re-run a reviewer AFTER you have fixed what it told you to fix.
 
 ## Security baseline (JTL Pragmatic Security Cheat Sheet)
 
