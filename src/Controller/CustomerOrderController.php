@@ -102,7 +102,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         $qb    = new QueryBuilder();
         $sql   = $qb->select('COUNT(*)')
             ->from('orders')
-            ->where("reference = '" . \pSQL((string)$orderNumber) . "'");
+            ->where(\sprintf("reference = '%s'", \pSQL((string)$orderNumber)));
         $count = $this->db->getValue($sql);
         if ($count > 1) {
             $orderNumber = \sprintf("%s-%s", $orderNumber, $prestaOrder->id);
@@ -390,10 +390,9 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         $queryBuilder = new QueryBuilder();
         $queryBuilder->setUsePrefix(false);
         $fromDate = !empty(\Configuration::get('jtlconnector_from_date'))
-            ? 'AND o.date_add >= ' . \str_replace(
-                '-',
-                '',
-                \Configuration::get('jtlconnector_from_date')
+            ? \sprintf(
+                'AND o.date_add >= %d',
+                $this->toDateNumber((string)\Configuration::get('jtlconnector_from_date'))
             )
             : '';
 
@@ -401,7 +400,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
             ->select('COUNT(*)')
             ->from(\_DB_PREFIX_ . 'orders', 'o')
             ->leftJoin(self::CUSTOMER_ORDER_LINKING_TABLE, 'l', 'o.id_order = l.endpoint_id')
-            ->where('l.host_id IS NULL ' . $fromDate);
+            ->where(\sprintf('l.host_id IS NULL %s', $fromDate));
 
 
         $sql2   = \sprintf("SHOW COLUMNS FROM `%sorders` LIKE 'deleted';", \_DB_PREFIX_);

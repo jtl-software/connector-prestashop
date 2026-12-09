@@ -268,7 +268,7 @@ class ProductController extends ProductPriceController implements PullInterface,
         $sql = $queryBuilder
             ->select('id_carrier_reference')
             ->from('product_carrier')
-            ->where('id_product = ' . $prestaproduct->id . ' AND id_shop = ' . $prestaproduct->id_shop_default);
+            ->where(\sprintf('id_product = %d AND id_shop = %d', $prestaproduct->id, $prestaproduct->id_shop_default));
 
         $results = $this->db->executeS($sql);
 
@@ -295,7 +295,7 @@ class ProductController extends ProductPriceController implements PullInterface,
         $sql = $queryBuilder
             ->select('id_specific_price')
             ->from('specific_price')
-            ->where('id_product = ' . $productId);
+            ->where(\sprintf('id_product = %d', $productId));
 
         $results = $this->db->executeS($sql);
 
