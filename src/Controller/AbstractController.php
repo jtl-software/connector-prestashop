@@ -307,6 +307,23 @@ abstract class AbstractController implements LoggerAwareInterface
 
     //TODO: Rewrite to support multiple leftjoins or remove.
     /**
+     * Converts a configured date (YYYY-MM-DD, optionally followed by a time) to the number YYYYMMDD.
+     *
+     * @param string $date
+     *
+     * @return int
+     * @throws \InvalidArgumentException
+     */
+    protected function toDateNumber(string $date): int
+    {
+        if (\preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:\s.*)?$/', \trim($date), $matches) !== 1) {
+            throw new \InvalidArgumentException(\sprintf('Invalid date "%s", expected YYYY-MM-DD', $date));
+        }
+
+        return (int)($matches[1] . $matches[2] . $matches[3]);
+    }
+
+    /**
      * @param QueryFilter $queryFilter
      * @param string      $linkingTable
      * @param string      $prestaTable
@@ -333,9 +350,7 @@ abstract class AbstractController implements LoggerAwareInterface
         $queryBuilder = new QueryBuilder();
         $queryBuilder->setUsePrefix(false);
 
-        $fromDate = $fromDate !== null ? \str_replace('-', '', $fromDate) : null;
-
-        $where = $fromDate === null ? '' : \sprintf(' AND pt.date_add >= %d', $fromDate);
+        $where = $fromDate === null ? '' : \sprintf(' AND pt.date_add >= %d', $this->toDateNumber($fromDate));
         $sql   = $queryBuilder
             ->select($columns)
             ->from(\sprintf('%s%s', \_DB_PREFIX_, $prestaTable), 'pt')

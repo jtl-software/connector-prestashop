@@ -129,7 +129,19 @@ final class NotLinkedEntitiesTest extends TestCase
         $this->makeController()->exposeGetNotLinked($this->makeQueryFilter(), $lt, $pt, $col);
     }
 
-    public function testGetNotLinkedEntitiesFromDateIsNumericInQuery(): void
+    public static function validFromDateProvider(): array
+    {
+        return [
+            'date only'      => ['2023-01-01', '20230101'],
+            'with time'      => ['2023-01-01 10:30:00', '20230101'],
+            'surrounding ws' => [' 2023-12-31 ', '20231231'],
+        ];
+    }
+
+    /**
+     * @dataProvider validFromDateProvider
+     */
+    public function testGetNotLinkedEntitiesFromDateIsNumericInQuery(string $fromDate, string $expected): void
     {
         $sql = null;
         $this->db->method('executeS')->willReturnCallback(function ($query) use (&$sql) {
@@ -142,11 +154,39 @@ final class NotLinkedEntitiesTest extends TestCase
             'jtl_connector_link_category',
             'category',
             'id_category',
-            "2023-01-01'; DROP TABLE x; --"
+            $fromDate
         );
 
         self::assertIsString($sql);
-        self::assertStringContainsString(' AND pt.date_add >= 20230101', $sql);
-        self::assertStringNotContainsString('DROP', $sql);
+        self::assertStringContainsString(' AND pt.date_add >= ' . $expected, $sql);
+    }
+
+    public static function invalidFromDateProvider(): array
+    {
+        return [
+            'injection'       => ["2023-01-01'; DROP TABLE x; --"],
+            'german format'   => ['09.12.2026'],
+            'us format'       => ['12/09/2026'],
+            'empty'           => [''],
+            'text'            => ['yesterday'],
+            'short year'      => ['23-01-01'],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidFromDateProvider
+     */
+    public function testGetNotLinkedEntitiesRejectsInvalidFromDate(string $fromDate): void
+    {
+        $this->db->expects(self::never())->method('executeS');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->makeController()->exposeGetNotLinked(
+            $this->makeQueryFilter(),
+            'jtl_connector_link_category',
+            'category',
+            'id_category',
+            $fromDate
+        );
     }
 }

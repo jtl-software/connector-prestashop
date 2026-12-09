@@ -392,7 +392,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         $fromDate = !empty(\Configuration::get('jtlconnector_from_date'))
             ? \sprintf(
                 'AND o.date_add >= %d',
-                \str_replace('-', '', \Configuration::get('jtlconnector_from_date'))
+                $this->toDateNumber((string)\Configuration::get('jtlconnector_from_date'))
             )
             : '';
 
