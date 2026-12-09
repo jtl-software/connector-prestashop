@@ -151,7 +151,7 @@ class SpecificController extends AbstractController implements PushInterface, Pu
         $sql = $queryBuilder
             ->select('*')
             ->from('feature_lang')
-            ->where('id_feature = ' . $prestaSpecific->id);
+            ->where(\sprintf('id_feature = %d', $prestaSpecific->id));
 
         /** @var array<int,array<string,string>> $result */
         $result = $this->db->executeS($sql->build());
@@ -170,7 +170,7 @@ class SpecificController extends AbstractController implements PushInterface, Pu
         $sql = $queryBuilder
             ->select('*')
             ->from('feature_value')
-            ->where('custom = 0 AND id_feature = ' . $prestaSpecific->id);
+            ->where(\sprintf('custom = 0 AND id_feature = %d', $prestaSpecific->id));
 
         /** @var array<int,array<string,string>> $result */
         $result = $this->db->executeS($sql->build());
@@ -190,7 +190,7 @@ class SpecificController extends AbstractController implements PushInterface, Pu
         $sql = $queryBuilder
             ->select('*')
             ->from('feature_value_lang')
-            ->where('id_feature_value = ' . $id);
+            ->where(\sprintf('id_feature_value = %d', $id));
 
         /** @var array<int,array<string,string>> $result */
         $result = $this->db->executeS($sql->build());

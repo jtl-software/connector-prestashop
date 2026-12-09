@@ -315,6 +315,7 @@ abstract class AbstractController implements LoggerAwareInterface
      *
      * @return array<int, array<string, string>>
      * @throws PrestaShopDatabaseException|\PrestaShopException
+     * @throws \InvalidArgumentException
      */
     protected function getNotLinkedEntities(
         QueryFilter $queryFilter,
@@ -323,17 +324,23 @@ abstract class AbstractController implements LoggerAwareInterface
         string $columns,
         ?string $fromDate = null
     ): array {
+        foreach ([$linkingTable, $prestaTable, $columns] as $identifier) {
+            if (\preg_match('/^[A-Za-z0-9_]+$/', $identifier) !== 1) {
+                throw new \InvalidArgumentException(\sprintf('Invalid SQL identifier "%s"', $identifier));
+            }
+        }
+
         $queryBuilder = new QueryBuilder();
         $queryBuilder->setUsePrefix(false);
 
         $fromDate = $fromDate !== null ? \str_replace('-', '', $fromDate) : null;
 
-        $where = $fromDate === null ? '' : " AND pt.date_add >= $fromDate";
+        $where = $fromDate === null ? '' : \sprintf(' AND pt.date_add >= %d', $fromDate);
         $sql   = $queryBuilder
             ->select($columns)
-            ->from(\_DB_PREFIX_ . $prestaTable, 'pt')
-            ->leftJoin($linkingTable, 'lt', "pt.$columns = lt.endpoint_id")
-            ->where('lt.host_id IS NULL' . $where)
+            ->from(\sprintf('%s%s', \_DB_PREFIX_, $prestaTable), 'pt')
+            ->leftJoin($linkingTable, 'lt', \sprintf('pt.%s = lt.endpoint_id', $columns))
+            ->where(\sprintf('lt.host_id IS NULL%s', $where))
             ->limit($queryFilter->getLimit());
 
         // if order table, check if order has deleted column

@@ -68,7 +68,7 @@ class PrimaryKeyMapper implements PrimaryKeyMapperInterface, LoggerAwareInterfac
             $sql = $queryBuilder
                 ->select('host_id')
                 ->from($tableName)
-                ->where("endpoint_id='" . \pSQL($endpointId) . "'");
+                ->where(\sprintf("endpoint_id = '%s'", \pSQL($endpointId)));
 
             $dbResult = $this->db->getValue($sql);
 

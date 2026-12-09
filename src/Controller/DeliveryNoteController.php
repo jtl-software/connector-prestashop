@@ -51,7 +51,7 @@ class DeliveryNoteController extends AbstractController implements PushInterface
         $qb                 = new QueryBuilder();
         $sql                = $qb->select('id_order_carrier')
                                 ->from('order_carrier')
-                                ->where('id_order = ' . (int)$prestaOrder->id);
+                                ->where(\sprintf('id_order = %d', $prestaOrder->id));
         $prestaOrderCarrier = $this->db->getValue($sql->build());
 
         if (!$prestaOrderCarrier) {
