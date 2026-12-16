@@ -52,6 +52,11 @@ final class ConcreteAbstractController extends AbstractController
         return $this->addPrestaObject($object);
     }
 
+    public function callSkipPulledRecord(string $controller, string $endpointId, \Throwable $error): void
+    {
+        $this->skipPulledRecord($controller, $endpointId, $error);
+    }
+
     public function injectLogger(LoggerInterface $logger): void
     {
         $this->logger = $logger;

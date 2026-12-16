@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Controller\CustomerOrder;
 
+use Carrier;
 use Context;
 use Customer;
 use DateTimeInterface;
@@ -21,9 +22,9 @@ use RuntimeException;
  */
 final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
 {
-    private function makeOrder(array $overrides = []): Order
+    private function makeOrder(array $overrides = [], ?Order $order = null): Order
     {
-        $order                      = new Order(5);
+        $order                    ??= new Order(5);
         $order->id_currency         = 1;
         $order->id_carrier          = 1;
         $order->id_customer         = 1;
@@ -217,11 +218,48 @@ final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
 
     public function testSetsShippingMethodNameFromCarrier(): void
     {
-        // Carrier stub: name = '' by default
+        Carrier::$mockNames[1] = 'DHL Express';
         $this->prepareController();
-        $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder());
+        $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder(['id_carrier' => 1]));
+
+        self::assertSame('DHL Express', $result->getShippingMethodName());
+    }
+
+    public function testOrderWithoutCarrierHasNoShippingMethodAndNoShippingItem(): void
+    {
+        // PrestaShop gives an order of only virtual products id_carrier 0, whose Carrier has no name
+        $this->prepareController();
+        $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder(['id_carrier' => 0]));
 
         self::assertSame('', $result->getShippingMethodName());
+        $shippingItems = array_filter(
+            $result->getItems(),
+            static fn(JtlCustomerOrderItem $i) => $i->getType() === JtlCustomerOrderItem::TYPE_SHIPPING
+        );
+        self::assertCount(0, $shippingItems);
+    }
+
+    public function testOrderWithoutCarrierButWithShippingCostsKeepsTheShippingCosts(): void
+    {
+        // e.g. with PrestaShop's feature improved_shipment: no carrier and no order carrier, shipping costs in the order
+        $db = $this->createMock(Db::class);
+        $db->method('getValue')->willReturn('1');
+        $this->controller->injectDb($db);
+        $this->controller->setMockOrderItems([]);
+
+        $result = $this->controller->exposeCreateJtlCustomerOrder(
+            $this->makeOrder(['id_carrier' => 0, 'total_shipping_tax_excl' => 4.2, 'total_shipping_tax_incl' => 5.0])
+        );
+
+        $shippingItems = array_values(array_filter(
+            $result->getItems(),
+            static fn(JtlCustomerOrderItem $i) => $i->getType() === JtlCustomerOrderItem::TYPE_SHIPPING
+        ));
+        self::assertCount(1, $shippingItems);
+        self::assertSame('', $shippingItems[0]->getName());
+        self::assertSame(4.2, $shippingItems[0]->getPrice());
+        self::assertSame(5.0, $shippingItems[0]->getPriceGross());
+        self::assertSame(19.05, $shippingItems[0]->getVat());
     }
 
     public function testShippingItemIsPresentInItems(): void
@@ -259,6 +297,37 @@ final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
         $shippingItems = array_values(array_filter($items, static fn(JtlCustomerOrderItem $i) => $i->getType() === JtlCustomerOrderItem::TYPE_SHIPPING));
         self::assertSame('Widget', $productItems[0]->getName());
         self::assertSame('Standard Shipping', $shippingItems[0]->getName());
+    }
+
+    public function testProductItemsAreTheProductsOfTheOrderNotOfItsCart(): void
+    {
+        // one of the orders of a split cart: the cart also holds the products of the other orders
+        Carrier::$mockNames[1] = 'DHL Express';
+        $db = $this->createMock(Db::class);
+        $db->method('getValue')->willReturn('2');
+        $this->controller->injectDb($db);
+
+        $order = new class (5) extends Order {
+            public function getProductsDetail(): array|false
+            {
+                return [[
+                    'id_order_detail' => '31', 'product_id' => '7', 'product_attribute_id' => '0',
+                    'product_name' => 'Only in this order', 'product_quantity' => '1', 'product_reference' => 'A',
+                    'unit_price_tax_excl' => '10.000000', 'unit_price_tax_incl' => '11.900000',
+                ]];
+            }
+        };
+
+        $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder(['reference' => 'SPLIT-01'], $order));
+
+        $productItems = array_values(array_filter(
+            $result->getItems(),
+            static fn(JtlCustomerOrderItem $i) => $i->getType() === JtlCustomerOrderItem::TYPE_PRODUCT
+        ));
+        self::assertCount(1, $productItems);
+        self::assertSame('7', $productItems[0]->getProductId()->getEndpoint());
+        self::assertSame('Only in this order', $productItems[0]->getName());
+        self::assertSame('SPLIT-01-5', $result->getOrderNumber());
     }
 
     public function testDiscountItemsAddedWhenCartRulesExist(): void
@@ -376,6 +445,22 @@ final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
         $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder());
 
         self::assertInstanceOf(JtlShippingAddress::class, $result->getShippingAddress());
+    }
+
+    public function testAddressesWithUnknownCountryArePulledWithoutCountry(): void
+    {
+        // PrestaShop does not check that the country of an address exists, e.g. of the invoice address of an order
+        $this->prepareController();
+        $this->controller->mockCountryIso = null;
+        $db = $this->createMock(Db::class);
+        $db->method('getValue')->willReturn('1');
+        $db->method('executeS')->willReturn([]);
+        $this->controller->injectDb($db);
+
+        $result = $this->controller->exposeCreateJtlCustomerOrder($this->makeOrder());
+
+        self::assertSame('', $result->getBillingAddress()?->getCountryIso());
+        self::assertSame('', $result->getShippingAddress()?->getCountryIso());
     }
 
     // -------------------------------------------------------------------------

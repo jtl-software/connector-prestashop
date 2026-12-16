@@ -10,6 +10,7 @@ use Jtl\Connector\Core\Model\Identity;
 use Jtl\Connector\Core\Model\QueryFilter;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\Controller\TestableCustomerController;
+use Tests\Support\InMemorySyncErrorCollector;
 
 final class PullTest extends TestCase
 {
@@ -104,5 +105,43 @@ final class PullTest extends TestCase
         self::assertCount(2, $result);
         self::assertSame('1', $result[0]->getId()->getEndpoint());
         self::assertSame('2', $result[1]->getId()->getEndpoint());
+    }
+
+    public function testPullMapsAnAddressWithUnknownCountryWithoutCountry(): void
+    {
+        // the country is left-joined, and PrestaShop does not check that the country of an address exists
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturn([$this->makeFullCustomerData(['iso_code' => null])]);
+        $db->method('escape')->willReturnArgument(0);
+        $this->controller->injectDb($db);
+
+        $result = $this->controller->pull(new QueryFilter());
+
+        self::assertCount(1, $result);
+        self::assertSame('', $result[0]->getCountryIso());
+    }
+
+    public function testPullSkipsACustomerThatCannotBeMappedAndCollectsItsError(): void
+    {
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturn([
+            $this->makeFullCustomerData(['id_customer' => 1]),
+            $this->makeFullCustomerData(['id_customer' => 2, 'birthday' => 'not a date']),
+            $this->makeFullCustomerData(['id_customer' => 3]),
+        ]);
+        $db->method('escape')->willReturnArgument(0);
+        $this->controller->injectDb($db);
+        $collector = new InMemorySyncErrorCollector();
+        $this->controller->setSyncErrorCollector($collector);
+
+        $result = $this->controller->pull(new QueryFilter());
+
+        self::assertCount(2, $result);
+        self::assertSame('1', $result[0]->getId()->getEndpoint());
+        self::assertSame('3', $result[1]->getId()->getEndpoint());
+        $errors = $collector->getAll();
+        self::assertCount(1, $errors);
+        self::assertSame('Customer', $errors[0]->getController());
+        self::assertSame('2', $errors[0]->getEntityId());
     }
 }

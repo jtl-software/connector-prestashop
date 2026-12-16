@@ -6,7 +6,6 @@ namespace Tests\Unit\Controller\CustomerOrder;
 
 use Address;
 use Carrier;
-use Cart;
 use Configuration;
 use Context;
 use Customer;
@@ -17,6 +16,8 @@ use Jtl\Connector\Core\Model\CustomerOrderItem as JtlCustomerOrderItem;
 use Jtl\Connector\Core\Model\CustomerOrderShippingAddress as JtlCustomerOrderShippingAddress;
 use jtl\Connector\Presta\Controller\CustomerOrderController;
 use Order;
+use OrderCarrier;
+use OrderDetail;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use ReflectionMethod;
@@ -42,9 +43,12 @@ final class TestableCustomerOrderController extends CustomerOrderController
         return 'eng';
     }
 
+    /** null runs the real country lookup with the injected Db */
+    public ?string $mockCountryIso = 'DE';
+
     protected function getJtlCountryIsoFromPrestaCountryId(int|string $id): string
     {
-        return 'DE';
+        return $this->mockCountryIso ?? parent::getJtlCountryIsoFromPrestaCountryId($id);
     }
 
     protected function determineSalutation(Customer $c): string
@@ -91,9 +95,9 @@ final class TestableCustomerOrderController extends CustomerOrderController
         return $this->getShippingLineItem($order, $carrier);
     }
 
-    public function exposeGetCustomerOrderItems(Cart $cart): array
+    public function exposeGetCustomerOrderItems(Order $order): array
     {
-        return $this->getCustomerOrderItems($cart);
+        return $this->getCustomerOrderItems($order);
     }
 
     public function exposeAddDiscountItems(Order $order, JtlCustomerOrder $jtlOrder): void
@@ -116,12 +120,12 @@ final class TestableCustomerOrderController extends CustomerOrderController
         $this->mockShippingItem = $item;
     }
 
-    protected function getCustomerOrderItems(Cart $cart): array
+    protected function getCustomerOrderItems(Order $order): array
     {
         if ($this->mockOrderItems !== null) {
             return $this->mockOrderItems;
         }
-        return parent::getCustomerOrderItems($cart);
+        return parent::getCustomerOrderItems($order);
     }
 
     protected function getShippingLineItem(Order $order, Carrier $carrier): JtlCustomerOrderItem
@@ -139,7 +143,7 @@ final class TestableCustomerOrderController extends CustomerOrderController
 
     /** @var JtlCustomerOrder[]|null */
     private ?JtlCustomerOrder $mockCreatedOrdersContainer = null;
-    /** @var JtlCustomerOrder[]|null */
+    /** @var array<JtlCustomerOrder|\Throwable>|null a \Throwable is thrown instead of returning an order */
     private ?array $mockCreatedOrders = null;
     private int $mockCreatedOrdersIndex = 0;
 
@@ -152,7 +156,11 @@ final class TestableCustomerOrderController extends CustomerOrderController
     protected function createJtlCustomerOrder(Order $prestaOrder): JtlCustomerOrder
     {
         if ($this->mockCreatedOrders !== null) {
-            return $this->mockCreatedOrders[$this->mockCreatedOrdersIndex++];
+            $order = $this->mockCreatedOrders[$this->mockCreatedOrdersIndex++];
+            if ($order instanceof \Throwable) {
+                throw $order;
+            }
+            return $order;
         }
         return parent::createJtlCustomerOrder($prestaOrder);
     }
@@ -205,6 +213,9 @@ abstract class CustomerOrderControllerTestCase extends TestCase
         Db::resetInstance();
         Configuration::resetAll();
         Customer::resetMock();
+        Carrier::resetMock();
+        OrderCarrier::resetMock();
+        OrderDetail::resetMock();
         $this->controller = new TestableCustomerOrderController();
     }
 
@@ -214,5 +225,8 @@ abstract class CustomerOrderControllerTestCase extends TestCase
         Db::resetInstance();
         Context::resetContext();
         Customer::resetMock();
+        Carrier::resetMock();
+        OrderCarrier::resetMock();
+        OrderDetail::resetMock();
     }
 }

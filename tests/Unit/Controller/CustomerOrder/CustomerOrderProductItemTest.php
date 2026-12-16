@@ -4,88 +4,101 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Controller\CustomerOrder;
 
-use Cart;
-use Context;
-use Currency;
 use Jtl\Connector\Core\Model\CustomerOrderItem;
+use Order;
+use OrderDetail;
 use RuntimeException;
 
 /**
- * Covers how PrestaShop cart products are mapped to JTL CustomerOrderItem objects.
+ * Covers how the order details (order_detail rows) of a PrestaShop order are mapped to JTL CustomerOrderItem objects.
  *
  * Tests:
- *   - createJtlCustomerOrderItem  (pure field mapping from a product data array)
- *   - getCustomerOrderItems       (cart iteration, context wiring, simple + variant products)
+ *   - createJtlCustomerOrderItem  (field mapping from an order_detail row)
+ *   - getCustomerOrderItems       (the items of the order itself, not of its cart)
  */
 final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 {
-    private function makeProductData(array $overrides = []): array
+    private function makeOrderDetail(array $overrides = []): array
     {
+        // PrestaShop's Db returns all columns as strings
         return array_merge([
-            'id_product'                         => 5,
-            'id_product_attribute'               => 0,
-            'name'                               => 'Test Product',
-            'price_with_reduction_without_tax'   => 9.99,
-            'price_with_reduction'               => 11.89,
-            'cart_quantity'                      => 2,
-            'reference'                          => 'SKU-001',
-            'rate'                               => 19.0,
-            'attributes'                         => '',
+            'id_order_detail'      => '11',
+            'product_id'           => '5',
+            'product_attribute_id' => '0',
+            'product_name'         => 'Test Product',
+            'product_quantity'     => '2',
+            'product_reference'    => 'SKU-001',
+            'unit_price_tax_excl'  => '9.990000',
+            'unit_price_tax_incl'  => '11.888100',
         ], $overrides);
+    }
+
+    private function makeOrderWithDetails(array|false $orderDetails): Order
+    {
+        $order = new class (5) extends Order {
+            public array|false $mockOrderDetails = [];
+
+            public function getProductsDetail(): array|false
+            {
+                return $this->mockOrderDetails;
+            }
+        };
+        $order->mockOrderDetails = $orderDetails;
+
+        return $order;
     }
 
     // -------------------------------------------------------------------------
     // createJtlCustomerOrderItem
     // -------------------------------------------------------------------------
 
-    public function testSimpleProductSetsProductIdWithoutSuffix(): void
+    public function testSimpleProductMapsTheOrderDetail(): void
     {
-        $result = $this->controller->exposeCreateJtlCustomerOrderItem(
-            $this->makeProductData(['id_product' => 42, 'id_product_attribute' => 0])
-        );
+        OrderDetail::$mockTaxRates[11] = 19.0;
 
-        self::assertSame('42', $result->getProductId()->getEndpoint());
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
+
+        self::assertSame('5', $result->getProductId()->getEndpoint());
         self::assertSame('Test Product', $result->getName());
+        self::assertSame(9.99, $result->getPrice());
+        self::assertSame(11.8881, $result->getPriceGross());
+        self::assertSame(2.0, $result->getQuantity());
+        self::assertSame('SKU-001', $result->getSku());
+        self::assertSame(19.0, $result->getVat());
         self::assertSame(CustomerOrderItem::TYPE_PRODUCT, $result->getType());
     }
 
-    public function testVariantProductBuildsCompoundIdAndAppendAttributesToName(): void
+    public function testVariantBuildsCompoundIdAndKeepsTheOrderedName(): void
     {
-        $result = $this->controller->exposeCreateJtlCustomerOrderItem(
-            $this->makeProductData(['id_product' => 10, 'id_product_attribute' => 3, 'name' => 'T-Shirt', 'attributes' => 'Size: L'])
-        );
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'product_id'           => '10',
+            'product_attribute_id' => '3',
+            'product_name'         => 'T-Shirt (Size - L)',
+        ]));
 
         self::assertSame('10_3', $result->getProductId()->getEndpoint());
-        self::assertSame('T-Shirt | Size: L', $result->getName());
+        self::assertSame('T-Shirt (Size - L)', $result->getName());
     }
 
-    public function testEmptyStringAttributeTreatedAsSimpleProduct(): void
+    public function testProductWithoutReferenceGetsEmptySku(): void
     {
-        // empty string for id_product_attribute — the code checks (int) > 0, so '' → 0 → simple
+        // PrestaShop saves an empty reference as NULL
         $result = $this->controller->exposeCreateJtlCustomerOrderItem(
-            $this->makeProductData(['id_product' => 7, 'id_product_attribute' => ''])
+            $this->makeOrderDetail(['product_reference' => null])
         );
 
-        self::assertSame('7', $result->getProductId()->getEndpoint());
-        self::assertSame('Test Product', $result->getName());
+        self::assertSame('', $result->getSku());
     }
 
-    public function testNumericFieldsMappedCorrectly(): void
+    public function testVatIsTheRateOfTheTaxCalculatorOfTheOrderDetail(): void
     {
+        OrderDetail::$mockTaxRates[11] = 19.0;
+        OrderDetail::$mockTaxRates[12] = 7.0;
+
         $result = $this->controller->exposeCreateJtlCustomerOrderItem(
-            $this->makeProductData([
-                'price_with_reduction_without_tax' => 29.95,
-                'price_with_reduction'             => 35.64,
-                'cart_quantity'                    => 3,
-                'reference'                        => 'REF-42',
-                'rate'                             => 7.0,
-            ])
+            $this->makeOrderDetail(['id_order_detail' => '12'])
         );
 
-        self::assertSame(29.95, $result->getPrice());
-        self::assertSame(35.64, $result->getPriceGross());
-        self::assertSame(3.0, $result->getQuantity());
-        self::assertSame('REF-42', $result->getSku());
         self::assertSame(7.0, $result->getVat());
     }
 
@@ -93,101 +106,30 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
     // getCustomerOrderItems
     // -------------------------------------------------------------------------
 
-    public function testThrowsWhenContextIsNull(): void
+    public function testItemsAreTheOrderDetailsOfTheOrder(): void
     {
-        Context::resetContext();
+        $order = $this->makeOrderWithDetails([
+            $this->makeOrderDetail(['id_order_detail' => '21', 'product_id' => '1', 'product_name' => 'First']),
+            $this->makeOrderDetail(['id_order_detail' => '22', 'product_id' => '2', 'product_name' => 'Second']),
+        ]);
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Context is null');
-
-        $this->controller->exposeGetCustomerOrderItems(new Cart());
-    }
-
-    public function testEmptyCartReturnsEmptyArray(): void
-    {
-        Context::setContext(new Context());
-
-        self::assertSame([], $this->controller->exposeGetCustomerOrderItems(new Cart()));
-    }
-
-    public function testSimpleProductInCartReturnsMappedItem(): void
-    {
-        Context::setContext(new Context());
-
-        $cart = new class(1) extends Cart {
-            public function getProducts(bool $refresh = false, bool $delete = false, ?int $idCurrency = null, bool $fullInfos = false, bool $keepOrderPrices = false): array
-            {
-                return [[
-                    'id_product' => 5, 'id_product_attribute' => 0,
-                    'name' => 'Product A', 'price_with_reduction_without_tax' => 9.99,
-                    'price_with_reduction' => 11.89, 'cart_quantity' => 2,
-                    'reference' => 'SKU-001', 'rate' => 19.0, 'attributes' => '',
-                ]];
-            }
-        };
-
-        $result = $this->controller->exposeGetCustomerOrderItems($cart);
-
-        self::assertCount(1, $result);
-        self::assertSame('5', $result[0]->getProductId()->getEndpoint());
-        self::assertSame('Product A', $result[0]->getName());
-    }
-
-    public function testVariantProductInCartBuildsCompoundId(): void
-    {
-        Context::setContext(new Context());
-
-        $cart = new class(2) extends Cart {
-            public function getProducts(bool $refresh = false, bool $delete = false, ?int $idCurrency = null, bool $fullInfos = false, bool $keepOrderPrices = false): array
-            {
-                return [[
-                    'id_product' => 10, 'id_product_attribute' => 3,
-                    'name' => 'T-Shirt', 'price_with_reduction_without_tax' => 19.95,
-                    'price_with_reduction' => 23.74, 'cart_quantity' => 1,
-                    'reference' => 'TS-L', 'rate' => 19.0, 'attributes' => 'Size: L',
-                ]];
-            }
-        };
-
-        $result = $this->controller->exposeGetCustomerOrderItems($cart);
-
-        self::assertCount(1, $result);
-        self::assertSame('10_3', $result[0]->getProductId()->getEndpoint());
-        self::assertSame('T-Shirt | Size: L', $result[0]->getName());
-    }
-
-    public function testMultipleProductsInCartAllReturned(): void
-    {
-        Context::setContext(new Context());
-
-        $cart = new class(3) extends Cart {
-            public function getProducts(bool $refresh = false, bool $delete = false, ?int $idCurrency = null, bool $fullInfos = false, bool $keepOrderPrices = false): array
-            {
-                return [
-                    ['id_product' => 1, 'id_product_attribute' => 0, 'name' => 'First',  'price_with_reduction_without_tax' => 5.0,  'price_with_reduction' => 5.95,  'cart_quantity' => 1, 'reference' => 'A', 'rate' => 19.0, 'attributes' => ''],
-                    ['id_product' => 2, 'id_product_attribute' => 0, 'name' => 'Second', 'price_with_reduction_without_tax' => 10.0, 'price_with_reduction' => 11.90, 'cart_quantity' => 3, 'reference' => 'B', 'rate' => 19.0, 'attributes' => ''],
-                ];
-            }
-        };
-
-        $result = $this->controller->exposeGetCustomerOrderItems($cart);
+        $result = $this->controller->exposeGetCustomerOrderItems($order);
 
         self::assertCount(2, $result);
-        self::assertSame('1', $result[0]->getProductId()->getEndpoint());
-        self::assertSame('2', $result[1]->getProductId()->getEndpoint());
+        self::assertSame('First', $result[0]->getName());
+        self::assertSame('Second', $result[1]->getName());
     }
 
-    public function testSetsContextCartAndCurrencyAfterCall(): void
+    public function testOrderWithoutOrderDetailsHasNoItems(): void
     {
-        $ctx = new Context();
-        Context::setContext($ctx);
+        self::assertSame([], $this->controller->exposeGetCustomerOrderItems($this->makeOrderWithDetails([])));
+    }
 
-        $cart              = new Cart(7);
-        $cart->id_currency = 3;
+    public function testThrowsWhenTheOrderDetailsCannotBeLoaded(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Could not load the products of order 5');
 
-        $this->controller->exposeGetCustomerOrderItems($cart);
-
-        self::assertSame($cart, $ctx->cart);
-        self::assertInstanceOf(Currency::class, $ctx->currency);
+        $this->controller->exposeGetCustomerOrderItems($this->makeOrderWithDetails(false));
     }
 }

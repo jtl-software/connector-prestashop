@@ -8,6 +8,7 @@ use Db;
 use Jtl\Connector\Core\Model\QueryFilter;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\Controller\AbstractControllerWithRealHelpers;
+use Tests\Support\SqliteDb;
 
 final class NotLinkedEntitiesTest extends TestCase
 {
@@ -103,5 +104,25 @@ final class NotLinkedEntitiesTest extends TestCase
 
         self::assertCount(1, $result);
         self::assertSame('7', $result[0]['id_order']);
+    }
+
+    public function testGetNotLinkedEntitiesSkipsOrdersThatPrestaShopIsStillCreating(): void
+    {
+        // PrestaShop writes the order details of a new order after the order and gives it its state last
+        $db = new SqliteDb(
+            'CREATE TABLE ps_orders (id_order INTEGER PRIMARY KEY, current_state INTEGER)',
+            'CREATE TABLE jtl_connector_link_customer_order (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
+            'INSERT INTO ps_orders VALUES (1, 2), (2, 0), (3, 5)',
+            'INSERT INTO jtl_connector_link_customer_order VALUES (3, 7)'
+        );
+
+        $result = (new AbstractControllerWithRealHelpers($db))->exposeGetNotLinked(
+            $this->makeQueryFilter(),
+            'jtl_connector_link_customer_order',
+            'orders',
+            'id_order'
+        );
+
+        self::assertSame([['id_order' => '1']], $result);
     }
 }
