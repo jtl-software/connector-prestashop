@@ -8,7 +8,7 @@
 - CO-3861 - an order of a split cart (PrestaShop splits a cart if no carrier delivers all of its products) is pulled with its own items instead of all items of the cart. The items are read from the order details, so they carry the product name as ordered, with the attributes of a variant as PrestaShop shows them
   Orders of split carts that JTL-Wawi imported with earlier versions keep all items of the cart there: correct them in JTL-Wawi by hand.
 - CO-3861 - orders are pulled only once PrestaShop has given them a state: PrestaShop writes the order details after the order, so an order pulled while PrestaShop was still creating it could lack items. An order whose creation failed before it got a state is pulled only once it gets one, e.g. set in the PrestaShop back office
-  The order details, cart rules and message of an order are read from the primary database, like the order, not from a replica that may lag behind.
+  The order details and their taxes, the cart rules and the message of an order are read from the primary database, like the order, not from a replica that may lag behind. If one of them cannot be read, the order is skipped and reported, and pulled again on the next sync.
 - CO-3861 - the payment of a split cart, whose amount is the total of all orders of the cart, is pulled once instead of once for every order of the cart: for the order of the cart with the lowest id that JTL-Wawi has imported. This order shows as overpaid in JTL-Wawi: split the payment over the orders of the cart there by hand
   A payment that earlier versions pulled for every order of a split cart stays booked on all of them in JTL-Wawi: correct it there by hand.
 

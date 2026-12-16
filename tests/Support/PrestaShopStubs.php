@@ -1143,36 +1143,13 @@ if (!class_exists('OrderCarrier')) {
     }
 }
 
-// --- OrderDetail / TaxCalculator ---
+// --- TaxCalculator ---
 if (!class_exists('TaxCalculator')) {
     class TaxCalculator
     {
-        public function __construct(private float $totalRate = 0.0)
-        {
-        }
-
-        public function getTotalRate(): float
-        {
-            return $this->totalRate;
-        }
-    }
-}
-
-if (!class_exists('OrderDetail')) {
-    class OrderDetail extends ObjectModel
-    {
-        /** @var array<int, float> total rate of the tax calculator, by order detail id */
-        public static array $mockTaxRates = [];
-
-        public static function getTaxCalculatorStatic(int $idOrderDetail): TaxCalculator
-        {
-            return new TaxCalculator(static::$mockTaxRates[$idOrderDetail] ?? 0.0);
-        }
-
-        public static function resetMock(): void
-        {
-            static::$mockTaxRates = [];
-        }
+        public const ONE_TAX_ONLY_METHOD = 0;
+        public const COMBINE_METHOD = 1;
+        public const ONE_AFTER_ANOTHER_METHOD = 2;
     }
 }
 

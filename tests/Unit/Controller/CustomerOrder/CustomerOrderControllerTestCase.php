@@ -17,7 +17,6 @@ use Jtl\Connector\Core\Model\CustomerOrderShippingAddress as JtlCustomerOrderShi
 use jtl\Connector\Presta\Controller\CustomerOrderController;
 use Order;
 use OrderCarrier;
-use OrderDetail;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use ReflectionMethod;
@@ -215,7 +214,6 @@ abstract class CustomerOrderControllerTestCase extends TestCase
         Customer::resetMock();
         Carrier::resetMock();
         OrderCarrier::resetMock();
-        OrderDetail::resetMock();
         $this->controller = new TestableCustomerOrderController();
     }
 
@@ -227,6 +225,5 @@ abstract class CustomerOrderControllerTestCase extends TestCase
         Customer::resetMock();
         Carrier::resetMock();
         OrderCarrier::resetMock();
-        OrderDetail::resetMock();
     }
 }
