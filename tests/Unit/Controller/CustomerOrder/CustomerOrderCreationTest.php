@@ -314,9 +314,13 @@ final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
             "INSERT INTO ps_orders VALUES (5, 'SPLIT-01'), (6, 'SPLIT-01')",
             'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
             . ' product_attribute_id INTEGER, product_name TEXT, product_quantity INTEGER, product_reference TEXT,'
-            . ' unit_price_tax_excl TEXT, unit_price_tax_incl TEXT)',
-            "INSERT INTO ps_order_detail VALUES (31, 5, 7, 0, 'Only in order 5', 1, 'A', '10.000000', '11.900000'),"
-            . " (32, 6, 8, 0, 'Only in order 6', 1, 'B', '20.000000', '23.800000')",
+            . ' unit_price_tax_excl TEXT, unit_price_tax_incl TEXT, tax_computation_method INTEGER)',
+            "INSERT INTO ps_order_detail VALUES (31, 5, 7, 0, 'Only in order 5', 1, 'A', '10.000000', '11.900000', 0),"
+            . " (32, 6, 8, 0, 'Only in order 6', 1, 'B', '20.000000', '21.400000', 0)",
+            'CREATE TABLE ps_order_detail_tax (id_order_detail INTEGER, id_tax INTEGER)',
+            'INSERT INTO ps_order_detail_tax VALUES (31, 1), (32, 2)',
+            'CREATE TABLE ps_tax (id_tax INTEGER PRIMARY KEY, rate TEXT)',
+            "INSERT INTO ps_tax VALUES (1, '19.000'), (2, '7.000')",
             'CREATE TABLE ps_order_cart_rule (id_order_cart_rule INTEGER PRIMARY KEY, id_order INTEGER,'
             . ' id_cart_rule INTEGER, name TEXT, value TEXT, value_tax_excl TEXT, deleted INTEGER)',
             'CREATE TABLE ps_message (id_message INTEGER PRIMARY KEY, id_order INTEGER, message TEXT)'
@@ -331,6 +335,7 @@ final class CustomerOrderCreationTest extends CustomerOrderControllerTestCase
         self::assertCount(1, $productItems);
         self::assertSame('7', $productItems[0]->getProductId()->getEndpoint());
         self::assertSame('Only in order 5', $productItems[0]->getName());
+        self::assertSame(19.0, $productItems[0]->getVat());
         self::assertSame('SPLIT-01-5', $result->getOrderNumber());
     }
 

@@ -22,7 +22,6 @@ use jtl\Connector\Presta\Utils\QueryBuilder;
 use jtl\Connector\Presta\Utils\Utils;
 use Order as PrestaCustomerOrder;
 use OrderCarrier as PrestaOrderCarrier;
-use OrderDetail as PrestaOrderDetail;
 
 class CustomerOrderController extends AbstractController implements PullInterface
 {
@@ -338,6 +337,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      *     } $orderDetail
      *
      * @return JtlCustomerOrderItem
+     * @throws \PrestaShopDatabaseException|\RuntimeException
      */
     protected function createJtlCustomerOrderItem(array $orderDetail): JtlCustomerOrderItem
     {
@@ -360,15 +360,49 @@ class CustomerOrderController extends AbstractController implements PullInterfac
     }
 
     /**
-     * Returns the tax rate of an order detail as PrestaShop computes it for the order (Order::setProductPrices()).
+     * Returns the tax rate of an order detail as PrestaShop computes it for the order (Order::setProductPrices() with
+     * OrderDetail::getTaxCalculatorStatic() and TaxCalculator::getTotalRate()), 0 for an order detail without taxes.
+     *
+     * Not with getTaxCalculatorStatic(): it takes a failed query for an order detail without taxes, so the order would
+     * be linked with the tax rate 0.
      *
      * @param int $orderDetailId
      *
      * @return float
+     * @throws \PrestaShopDatabaseException
+     * @throws \RuntimeException If the taxes cannot be loaded.
      */
     protected function getOrderDetailTaxRate(int $orderDetailId): float
     {
-        return (float)PrestaOrderDetail::getTaxCalculatorStatic($orderDetailId)->getTotalRate();
+        $sql   = (new QueryBuilder())
+            ->select('t.rate, d.tax_computation_method')
+            ->from('order_detail_tax', 'odt')
+            ->innerJoin('order_detail', 'd', 'd.id_order_detail = odt.id_order_detail')
+            ->leftJoin('tax', 't', 't.id_tax = odt.id_tax')
+            ->where('odt.id_order_detail = ' . $orderDetailId);
+        $taxes = $this->db->executeS($sql->build());
+        if (!\is_array($taxes)) {
+            throw new \RuntimeException(\sprintf('Could not load the taxes of order detail %s', $orderDetailId));
+        }
+
+        $rates             = [];
+        $computationMethod = \TaxCalculator::COMBINE_METHOD;
+        /** @var array{rate: float|string|null, tax_computation_method: int|string} $tax */
+        foreach ($taxes as $tax) {
+            $rates[]           = \abs((float)$tax['rate']);
+            $computationMethod = (int)$tax['tax_computation_method'];
+        }
+
+        if ($computationMethod === \TaxCalculator::ONE_AFTER_ANOTHER_METHOD) {
+            $factor = 1.0;
+            foreach ($rates as $rate) {
+                $factor *= 1 + $rate / 100;
+            }
+
+            return ($factor - 1) * 100;
+        }
+
+        return (float)\array_sum($rates);
     }
 
     /**

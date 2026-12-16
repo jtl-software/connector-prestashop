@@ -7,7 +7,6 @@ namespace Tests\Unit\Controller\CustomerOrder;
 use Db;
 use Jtl\Connector\Core\Model\CustomerOrderItem;
 use Order;
-use OrderDetail;
 use RuntimeException;
 use Tests\Support\SqliteDb;
 
@@ -36,21 +35,33 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
     }
 
     /**
+     * Gives the controller a Db with the order detail and tax tables of PrestaShop.
+     *
+     * @param string ...$inserts INSERT statements for ps_order_detail, ps_order_detail_tax and ps_tax
+     */
+    private function injectOrderTables(string ...$inserts): void
+    {
+        $this->controller->injectDb(new SqliteDb(
+            'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
+            . " product_attribute_id INTEGER DEFAULT 0, product_name TEXT, product_quantity INTEGER DEFAULT 1,"
+            . " product_reference TEXT, unit_price_tax_excl TEXT DEFAULT '10.000000',"
+            . " unit_price_tax_incl TEXT DEFAULT '11.900000', tax_computation_method INTEGER DEFAULT 0)",
+            'CREATE TABLE ps_order_detail_tax (id_order_detail INTEGER, id_tax INTEGER)',
+            'CREATE TABLE ps_tax (id_tax INTEGER PRIMARY KEY, rate TEXT)',
+            ...$inserts
+        ));
+    }
+
+    /**
      * @param string ...$values rows of ps_order_detail: id_order_detail, id_order, product_id, product_name
      */
     private function injectOrderDetails(string ...$values): void
     {
-        $statements = [
-            'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
-            . " product_attribute_id INTEGER DEFAULT 0, product_name TEXT, product_quantity INTEGER DEFAULT 1,"
-            . " product_reference TEXT, unit_price_tax_excl TEXT DEFAULT '10.000000',"
-            . " unit_price_tax_incl TEXT DEFAULT '11.900000')",
-        ];
-        foreach ($values as $value) {
-            $statements[] = 'INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name)'
-                . ' VALUES ' . $value;
-        }
-        $this->controller->injectDb(new SqliteDb(...$statements));
+        $this->injectOrderTables(...\array_map(
+            static fn(string $value): string => 'INSERT INTO ps_order_detail'
+                . ' (id_order_detail, id_order, product_id, product_name) VALUES ' . $value,
+            $values
+        ));
     }
 
     // -------------------------------------------------------------------------
@@ -59,7 +70,11 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 
     public function testSimpleProductMapsTheOrderDetail(): void
     {
-        OrderDetail::$mockTaxRates[11] = 19.0;
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')",
+            "INSERT INTO ps_tax VALUES (1, '19.000')",
+            'INSERT INTO ps_order_detail_tax VALUES (11, 1)'
+        );
 
         $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
 
@@ -95,16 +110,75 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
         self::assertSame('', $result->getSku());
     }
 
-    public function testVatIsTheRateOfTheTaxCalculatorOfTheOrderDetail(): void
+    // -------------------------------------------------------------------------
+    // getOrderDetailTaxRate (as OrderDetail::getTaxCalculatorStatic() and TaxCalculator::getTotalRate())
+    // -------------------------------------------------------------------------
+
+    public function testVatIsTheRateOfTheTaxesOfTheOrderDetail(): void
     {
-        OrderDetail::$mockTaxRates[11] = 19.0;
-        OrderDetail::$mockTaxRates[12] = 7.0;
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x'),"
+            . " (12, 5, 6, 'y')",
+            "INSERT INTO ps_tax VALUES (1, '19.000'), (2, '7.000')",
+            'INSERT INTO ps_order_detail_tax VALUES (11, 1), (12, 2)'
+        );
 
         $result = $this->controller->exposeCreateJtlCustomerOrderItem(
             $this->makeOrderDetail(['id_order_detail' => '12'])
         );
 
         self::assertSame(7.0, $result->getVat());
+    }
+
+    public function testVatOfCombinedTaxesIsTheirSum(): void
+    {
+        $this->injectOrderTables(
+            'INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name, tax_computation_method)'
+            . " VALUES (11, 5, 5, 'x', 1)",
+            "INSERT INTO ps_tax VALUES (1, '10.000'), (2, '5.000')",
+            'INSERT INTO ps_order_detail_tax VALUES (11, 1), (11, 2)'
+        );
+
+        self::assertSame(15.0, $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail())->getVat());
+    }
+
+    public function testVatOfTaxesOneAfterAnotherIsCompounded(): void
+    {
+        $this->injectOrderTables(
+            'INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name, tax_computation_method)'
+            . " VALUES (11, 5, 5, 'x', 2)",
+            "INSERT INTO ps_tax VALUES (1, '10.000'), (2, '5.000')",
+            'INSERT INTO ps_order_detail_tax VALUES (11, 1), (11, 2)'
+        );
+
+        // (1.10 * 1.05 - 1) * 100
+        self::assertEqualsWithDelta(
+            15.5,
+            $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail())->getVat(),
+            0.000001
+        );
+    }
+
+    public function testItemWithoutTaxesHasVatZero(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        self::assertSame(0.0, $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail())->getVat());
+    }
+
+    public function testThrowsWhenTheTaxesCannotBeLoaded(): void
+    {
+        // OrderDetail::getTaxCalculatorStatic() would take the failed query for an item without taxes
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturn(false);
+        $this->controller->injectDb($db);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Could not load the taxes of order detail 11');
+
+        $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
     }
 
     // -------------------------------------------------------------------------
