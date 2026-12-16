@@ -120,4 +120,16 @@ final class CountryResolutionTest extends TestCase
 
         self::assertSame('', $result);
     }
+
+    public function testGetJtlCountryIsoFromPrestaCountryIdThrowsWhenTheQueryFails(): void
+    {
+        // an empty country would be linked and not pulled again once the database works again
+        $this->db->method('executeS')
+            ->willReturn(false);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Could not load the country with id "8" from PrestaShop');
+
+        $this->makeController()->exposeGetJtlCountryIso(8);
+    }
 }

@@ -1067,12 +1067,6 @@ if (!class_exists('Order')) {
             return 0;
         }
 
-        /** @return array<int, array<string, mixed>>|false the order_detail rows of the order */
-        public function getProductsDetail(): array|false
-        {
-            return [];
-        }
-
         public function getIdOrderCarrier(): int
         {
             return 0;
