@@ -57,7 +57,7 @@ PrestaShop loads the module class `JTLConnector` from `jtlconnector.php` wheneve
 
 ### Controllers
 
-`src/Controller/` contains one controller per JTL entity (Category, Customer, CustomerOrder, DeliveryNote, GlobalData, Image, Manufacturer, Payment, Product, ProductPrice, ProductStockLevel, Specific, StatusChange). All extend `AbstractController`, `ProductController` via `ProductPriceController`. Pull/push/delete is the standard JTL-Connector framework pattern.
+`src/Controller/` contains one controller per JTL entity (Category, Customer, CustomerOrder, DeliveryNote, GlobalData, Image, Manufacturer, Payment, Product, ProductPrice, ProductStockLevel, Specific, StatusChange). All extend `AbstractController`, `ProductController` via `ProductPriceController`. Pull/push/delete is the standard JTL-Connector framework pattern. The core runs a pull without per-record error handling, and a record that fails stays unlinked, so it would fail every following pull: the customer, order and payment pulls (data that shop visitors create) skip such a record with `AbstractController::skipPulledRecord()`, which logs it and collects it for the core's sync error report to JTL-Wawi (`SyncErrorCollectorAwareInterface`, reported at `core.connector.finish`). Skipped records still come first in the next pulls (the pull queries have no order), so a pull that gets only records it has to skip returns none. The order pull and statistic count only orders with a state (`current_state > 0`): PrestaShop writes the order details after the order and sets the state last.
 
 ### ID mapping
 

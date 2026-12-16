@@ -9,6 +9,7 @@ use Db;
 use Jtl\Connector\Core\Model\CustomerOrder as JtlCustomerOrder;
 use Jtl\Connector\Core\Model\Identity;
 use Jtl\Connector\Core\Model\QueryFilter;
+use Tests\Support\InMemorySyncErrorCollector;
 
 /**
  * Covers pull() — fetching unlinked PrestaShop orders and converting them to JTL CustomerOrder objects.
@@ -92,5 +93,35 @@ final class CustomerOrderPullTest extends CustomerOrderControllerTestCase
 
         self::assertCount(1, $result);
         self::assertSame('3', $result[0]->getId()->getEndpoint());
+    }
+
+    public function testOrderThatCannotBeMappedIsSkippedAndItsErrorCollected(): void
+    {
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturnOnConsecutiveCalls([], [['id_order' => 5], ['id_order' => 6], ['id_order' => 7]]);
+        $this->controller->injectDb($db);
+
+        Configuration::set('jtlconnector_from_date', '');
+
+        $collector = new InMemorySyncErrorCollector();
+        $this->controller->setSyncErrorCollector($collector);
+        $this->controller->setMockCreatedOrders([
+            (new JtlCustomerOrder())->setId(new Identity('5')),
+            new \DivisionByZeroError('Division by zero'),
+            (new JtlCustomerOrder())->setId(new Identity('7')),
+        ]);
+
+        $result = $this->controller->pull(new QueryFilter());
+
+        // without skipping, the order would fail the pull on every sync, as it stays unlinked
+        self::assertCount(2, $result);
+        self::assertSame('5', $result[0]->getId()->getEndpoint());
+        self::assertSame('7', $result[1]->getId()->getEndpoint());
+        $errors = $collector->getAll();
+        self::assertCount(1, $errors);
+        self::assertSame('CustomerOrder', $errors[0]->getController());
+        self::assertSame('pull', $errors[0]->getAction());
+        self::assertSame('6', $errors[0]->getEntityId());
+        self::assertSame('PrestaShop id 6: Division by zero', $errors[0]->getMessage());
     }
 }
