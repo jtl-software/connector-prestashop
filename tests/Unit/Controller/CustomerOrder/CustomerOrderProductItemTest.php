@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Controller\CustomerOrder;
 
+use Db;
 use Jtl\Connector\Core\Model\CustomerOrderItem;
 use Order;
 use OrderDetail;
 use RuntimeException;
+use Tests\Support\SqliteDb;
 
 /**
  * Covers how the order details (order_detail rows) of a PrestaShop order are mapped to JTL CustomerOrderItem objects.
@@ -33,19 +35,22 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
         ], $overrides);
     }
 
-    private function makeOrderWithDetails(array|false $orderDetails): Order
+    /**
+     * @param string ...$values rows of ps_order_detail: id_order_detail, id_order, product_id, product_name
+     */
+    private function injectOrderDetails(string ...$values): void
     {
-        $order = new class (5) extends Order {
-            public array|false $mockOrderDetails = [];
-
-            public function getProductsDetail(): array|false
-            {
-                return $this->mockOrderDetails;
-            }
-        };
-        $order->mockOrderDetails = $orderDetails;
-
-        return $order;
+        $statements = [
+            'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
+            . " product_attribute_id INTEGER DEFAULT 0, product_name TEXT, product_quantity INTEGER DEFAULT 1,"
+            . " product_reference TEXT, unit_price_tax_excl TEXT DEFAULT '10.000000',"
+            . " unit_price_tax_incl TEXT DEFAULT '11.900000')",
+        ];
+        foreach ($values as $value) {
+            $statements[] = 'INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name)'
+                . ' VALUES ' . $value;
+        }
+        $this->controller->injectDb(new SqliteDb(...$statements));
     }
 
     // -------------------------------------------------------------------------
@@ -108,12 +113,10 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 
     public function testItemsAreTheOrderDetailsOfTheOrder(): void
     {
-        $order = $this->makeOrderWithDetails([
-            $this->makeOrderDetail(['id_order_detail' => '21', 'product_id' => '1', 'product_name' => 'First']),
-            $this->makeOrderDetail(['id_order_detail' => '22', 'product_id' => '2', 'product_name' => 'Second']),
-        ]);
+        // read through the Db of the controller (the primary): Order::getProductsDetail() may read from a replica
+        $this->injectOrderDetails("(22, 5, 2, 'Second')", "(21, 5, 1, 'First')", "(23, 6, 3, 'Other order')");
 
-        $result = $this->controller->exposeGetCustomerOrderItems($order);
+        $result = $this->controller->exposeGetCustomerOrderItems(new Order(5));
 
         self::assertCount(2, $result);
         self::assertSame('First', $result[0]->getName());
@@ -122,14 +125,20 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 
     public function testOrderWithoutOrderDetailsHasNoItems(): void
     {
-        self::assertSame([], $this->controller->exposeGetCustomerOrderItems($this->makeOrderWithDetails([])));
+        $this->injectOrderDetails("(23, 6, 3, 'Other order')");
+
+        self::assertSame([], $this->controller->exposeGetCustomerOrderItems(new Order(5)));
     }
 
     public function testThrowsWhenTheOrderDetailsCannotBeLoaded(): void
     {
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturn(false);
+        $this->controller->injectDb($db);
+
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Could not load the products of order 5');
 
-        $this->controller->exposeGetCustomerOrderItems($this->makeOrderWithDetails(false));
+        $this->controller->exposeGetCustomerOrderItems(new Order(5));
     }
 }

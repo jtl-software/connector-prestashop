@@ -116,7 +116,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         $jtlOrder = (new JtlCustomerOrder())
             ->setId(new Identity((string)$prestaOrder->id))
             ->setCustomerId(new Identity((string)$prestaOrder->id_customer))
-            ->setNote($prestaOrder->getFirstMessage() ?: '')
+            ->setNote($this->getOrderNote($prestaOrder))
             ->setBillingAddress(
                 $this->createJtlCustomerOrderBillingAddress(
                     $prestaInvoiceAddress,
@@ -147,13 +147,38 @@ class CustomerOrderController extends AbstractController implements PullInterfac
             $jtlOrder->addItem($this->getShippingLineItem($prestaOrder, $prestaCarrier));
         }
 
-        if ($prestaOrder->getCartRules() > 0) {
-            $this->addDiscountItems($prestaOrder, $jtlOrder);
-        }
+        $this->addDiscountItems($prestaOrder, $jtlOrder);
 
         $this->setStates($prestaOrder, $jtlOrder);
 
         return $jtlOrder;
+    }
+
+    /**
+     * Returns the first message of the order, which is its note. Not Order::getFirstMessage(), which may read from a
+     * replica, see getCustomerOrderItems(): PrestaShop adds the message before it gives the order its state.
+     *
+     * @param PrestaCustomerOrder $prestaOrder
+     *
+     * @return string
+     * @throws \PrestaShopDatabaseException
+     * @throws \RuntimeException
+     */
+    private function getOrderNote(PrestaCustomerOrder $prestaOrder): string
+    {
+        $sql      = (new QueryBuilder())
+            ->select('message')
+            ->from('message')
+            ->where('id_order = ' . (int)$prestaOrder->id)
+            ->orderBy('id_message')
+            ->limit(1);
+        $messages = $this->db->executeS($sql->build());
+        if (!\is_array($messages)) {
+            throw new \RuntimeException(\sprintf('Could not load the message of order %s', $prestaOrder->id));
+        }
+
+        /** @var array<int, array{message: string|null}> $messages */
+        return (string)($messages[0]['message'] ?? '');
     }
 
     /**
@@ -163,27 +188,35 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      * @return void
      * @throws \PrestaShopDatabaseException
      * @throws \PrestaShopException
+     * @throws \RuntimeException
      */
     private function addDiscountItems(PrestaCustomerOrder $prestaOrder, JtlCustomerOrder $jtlOrder): void
     {
-        $rules = $prestaOrder->getCartRules();
+        // not Order::getCartRules(), which may read from a replica, see getCustomerOrderItems()
+        $sql   = (new QueryBuilder())
+            ->select('*')
+            ->from('order_cart_rule')
+            ->where('deleted = 0')
+            ->where('id_order = ' . (int)$prestaOrder->id)
+            ->orderBy('id_order_cart_rule');
+        $rules = $this->db->executeS($sql->build());
+        if (!\is_array($rules)) {
+            throw new \RuntimeException(\sprintf('Could not load the cart rules of order %s', $prestaOrder->id));
+        }
+
         /** @var array{
-         *     id_order_cart_rule: int,
-         *     id_order: int,
-         *     id_cart_rule: int,
-         *     id_order_invoice: int,
+         *     id_order_cart_rule: int|string,
+         *     id_cart_rule: int|string,
          *     name: string,
-         *     value: float,
-         *     value_tax_excl: float,
-         *     free_shipping: int,
-         *     deleted: int,
+         *     value: float|string,
+         *     value_tax_excl: float|string
          *     } $rule
          */
         foreach ($rules as $rule) {
             $item = new JtlCustomerOrderItem();
             $code = "";
-            if ($rule['id_cart_rule']) {
-                $cartRule = new \CartRule($rule['id_cart_rule']);
+            if ((int)$rule['id_cart_rule'] > 0) {
+                $cartRule = new \CartRule((int)$rule['id_cart_rule']);
                 $code     = $cartRule->code;
             }
             // PrestaShop keeps a rule with value 0 if it has a gift product, e.g. a gift that is sold out (CO-3860)
@@ -210,6 +243,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      * @return JtlCustomerOrderItem
      * @throws \PrestaShopDatabaseException
      * @throws \PrestaShopException
+     * @throws \RuntimeException If the order has taxed shipping costs, but neither an order carrier nor a tax rate.
      */
     protected function getShippingLineItem(
         PrestaCustomerOrder $prestaOrder,
@@ -222,12 +256,18 @@ class CustomerOrderController extends AbstractController implements PullInterfac
             $price        = (float)$orderCarrier->shipping_cost_tax_excl;
             $priceGross   = (float)$orderCarrier->shipping_cost_tax_incl;
         } else {
-            // PrestaShop saves no order carrier for an order without carrier, e.g. with its feature improved_shipment,
-            // which keeps the shipping costs in the order only, and sets no carrier tax rate for it (CO-3860)
+            // PrestaShop saves no order carrier for an order without carrier, e.g. with its beta feature
+            // improved_shipment, which keeps the shipping costs in the order (and its shipments) only (CO-3860)
             $price      = (float)$prestaOrder->total_shipping_tax_excl;
             $priceGross = (float)$prestaOrder->total_shipping_tax_incl;
-            if ($vat === 0.0 && $price !== 0.0) {
-                $vat = \round(($priceGross / $price - 1) * 100, 2);
+            // it sets no carrier tax rate for such an order either, and the rounded costs do not determine the rate
+            // (4.20 net at 19% is 5.00 gross, which gives 19.05%): rather skip the order than guess its tax
+            if ($vat === 0.0 && $priceGross !== $price) {
+                throw new \RuntimeException(\sprintf(
+                    'Order %s has taxed shipping costs but no carrier in PrestaShop (e.g. with its beta feature'
+                    . ' improved_shipment, which the connector does not support), so their tax rate is unknown',
+                    $prestaOrder->id
+                ));
             }
         }
 
@@ -244,6 +284,10 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      * Returns the items of the order from its order details, not from its cart: PrestaShop splits a cart into several
      * orders if no carrier delivers all of its products, so the cart holds the items of all these orders (CO-3861).
      *
+     * Not Order::getProductsDetail(): PrestaShop reads it from a replica if the shop has one (_PS_USE_SQL_SLAVE_),
+     * which can lag behind the order that the pull selected on the primary, so the order would be linked without
+     * all of its items. This reads with the connection of the pull.
+     *
      * @param PrestaCustomerOrder $prestaOrder
      *
      * @return array<JtlCustomerOrderItem>
@@ -251,7 +295,12 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      */
     protected function getCustomerOrderItems(PrestaCustomerOrder $prestaOrder): array
     {
-        $orderDetails = $prestaOrder->getProductsDetail();
+        $sql          = (new QueryBuilder())
+            ->select('*')
+            ->from('order_detail')
+            ->where('id_order = ' . (int)$prestaOrder->id)
+            ->orderBy('id_order_detail');
+        $orderDetails = $this->db->executeS($sql->build());
         if (!\is_array($orderDetails)) {
             throw new \RuntimeException(\sprintf('Could not load the products of order %s', $prestaOrder->id));
         }

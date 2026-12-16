@@ -386,6 +386,7 @@ abstract class AbstractController implements LoggerAwareInterface, SyncErrorColl
      * @param int|string $languageId
      * @return string the ISO code, or an empty string if PrestaShop has no country with this id
      * @throws PrestaShopDatabaseException
+     * @throws \RuntimeException If the country cannot be loaded.
      */
     protected function getJtlCountryIsoFromPrestaCountryId(int|string $languageId): string
     {
@@ -396,7 +397,14 @@ abstract class AbstractController implements LoggerAwareInterface, SyncErrorColl
 
         /** @var array<int, array{iso_code: string}>|false $result */
         $result = $this->db->executeS($sql->build());
-        if (!\is_array($result) || !isset($result[0]['iso_code'])) {
+        if (!\is_array($result)) {
+            // not an empty country: the record would be linked without it and not pulled again
+            throw new \RuntimeException(
+                \sprintf('Could not load the country with id "%s" from PrestaShop', $languageId)
+            );
+        }
+
+        if (!isset($result[0]['iso_code'])) {
             // PrestaShop does not check that the country of an address exists, and a country can be deleted (CO-3860)
             $this->logger->warning(\sprintf('Country with id "%s" not found in PrestaShop', $languageId));
 
