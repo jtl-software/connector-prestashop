@@ -1,15 +1,6 @@
 ## unreleased
-- CO-3860 - a customer, order or payment that the pull cannot map no longer fails the pull of all of them on every sync: it is skipped and reported to JTL-Wawi with its PrestaShop id at the end of the sync, and pulled again on the next sync
-  Skipped records still come first in every pull: if a pull gets only records that it has to skip, the records after them are pulled once the skipped ones are fixed in PrestaShop.
-- CO-3860 - fix pulling customers and orders whose address has a country that does not exist in PrestaShop (PrestaShop does not check it when a visitor saves an address): they are pulled without country
-- CO-3860 - fix pulling orders without carrier, e.g. of only virtual products: they are pulled without shipping method, and with a shipping item only if they have shipping costs, which are taken from the order if PrestaShop saved no carrier for it. PrestaShop then saves no tax rate for the shipping costs either: an order with taxed shipping costs and without carrier (as with PrestaShop's beta feature improved_shipment, which the connector does not support) is skipped and reported
-- CO-3860 - fix pulling orders with a free gift cart rule of value 0, e.g. if the gift is sold out (division by zero)
-- CO-3861 - an order of a split cart (PrestaShop splits a cart if no carrier delivers all of its products) is pulled with its own items instead of all items of the cart. The items are read from the order details, so they carry the product name as ordered, with the attributes of a variant as PrestaShop shows them
-  Orders of split carts that JTL-Wawi imported with earlier versions keep all items of the cart there: correct them in JTL-Wawi by hand.
-- CO-3861 - orders are pulled only once PrestaShop has given them a state: PrestaShop writes the order details after the order, so an order pulled while PrestaShop was still creating it could lack items. An order whose creation failed before it got a state is pulled only once it gets one, e.g. set in the PrestaShop back office
-  The order details and their taxes, the cart rules and the message of an order are read from the primary database, like the order, not from a replica that may lag behind. If one of them cannot be read, the order is skipped and reported, and pulled again on the next sync.
-- CO-3861 - the payment of a split cart, whose amount is the total of all orders of the cart, is pulled once instead of once for every order of the cart: for the order of the cart with the lowest id that JTL-Wawi has imported. This order shows as overpaid in JTL-Wawi: split the payment over the orders of the cart there by hand
-  A payment that earlier versions pulled for every order of a split cart stays booked on all of them in JTL-Wawi: correct it there by hand.
+- CO-3860 - fix a customer, order or payment that cannot be pulled blocking the whole pull: it is now skipped and reported to JTL-Wawi
+- CO-3861 - fix orders of a split cart being pulled with all items and the full payment of the cart
 
 ## 3.0.0 _2026-11-12_
 - CO-3743 - PrestaShop 9 only: 3.0.0 requires PrestaShop 9.0 or later (and PHP 8.3)
