@@ -19,6 +19,17 @@ use Tests\Support\SqliteDb;
  */
 final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // the order detail of makeOrderDetail() with its tax of 19%
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')",
+            "INSERT INTO ps_tax VALUES (1, '19.000')",
+            'INSERT INTO ps_order_detail_tax VALUES (11, 1)'
+        );
+    }
+
     private function makeOrderDetail(array $overrides = []): array
     {
         // PrestaShop's Db returns all columns as strings
@@ -35,7 +46,7 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
     }
 
     /**
-     * Gives the controller a Db with the order detail and tax tables of PrestaShop.
+     * Gives the controller a Db with the order detail and tax tables of PrestaShop, by default with untaxed prices.
      *
      * @param string ...$inserts INSERT statements for ps_order_detail, ps_order_detail_tax and ps_tax
      */
@@ -45,7 +56,7 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
             'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
             . " product_attribute_id INTEGER DEFAULT 0, product_name TEXT, product_quantity INTEGER DEFAULT 1,"
             . " product_reference TEXT, unit_price_tax_excl TEXT DEFAULT '10.000000',"
-            . " unit_price_tax_incl TEXT DEFAULT '11.900000', tax_computation_method INTEGER DEFAULT 0)",
+            . " unit_price_tax_incl TEXT DEFAULT '10.000000', tax_computation_method INTEGER DEFAULT 0)",
             'CREATE TABLE ps_order_detail_tax (id_order_detail INTEGER, id_tax INTEGER)',
             'CREATE TABLE ps_tax (id_tax INTEGER PRIMARY KEY, rate TEXT)',
             ...$inserts
@@ -70,12 +81,6 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
 
     public function testSimpleProductMapsTheOrderDetail(): void
     {
-        $this->injectOrderTables(
-            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')",
-            "INSERT INTO ps_tax VALUES (1, '19.000')",
-            'INSERT INTO ps_order_detail_tax VALUES (11, 1)'
-        );
-
         $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
 
         self::assertSame('5', $result->getProductId()->getEndpoint());
@@ -165,7 +170,24 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
             "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
         );
 
-        self::assertSame(0.0, $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail())->getVat());
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem(
+            $this->makeOrderDetail(['unit_price_tax_incl' => '9.990000'])
+        );
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testThrowsWhenATaxedItemHasNoTaxes(): void
+    {
+        // as between the DELETE and the INSERT of the taxes in Order::updateOrderDetailTax()
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Order detail 11 has taxed prices but no taxes in PrestaShop');
+
+        $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
     }
 
     public function testThrowsWhenTheTaxesCannotBeLoaded(): void

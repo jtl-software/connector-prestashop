@@ -337,7 +337,8 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      *     } $orderDetail
      *
      * @return JtlCustomerOrderItem
-     * @throws \PrestaShopDatabaseException|\RuntimeException
+     * @throws \PrestaShopDatabaseException
+     * @throws \RuntimeException If the taxes cannot be loaded, or the item is taxed but has no tax rate.
      */
     protected function createJtlCustomerOrderItem(array $orderDetail): JtlCustomerOrderItem
     {
@@ -347,16 +348,28 @@ class CustomerOrderController extends AbstractController implements PullInterfac
             $id = new Identity(\sprintf('%s_%s', $orderDetail['product_id'], $orderDetail['product_attribute_id']));
         }
 
+        $price      = (float)$orderDetail['unit_price_tax_excl'];
+        $priceGross = (float)$orderDetail['unit_price_tax_incl'];
+        $vat        = $this->getOrderDetailTaxRate((int)$orderDetail['id_order_detail']);
+        // PrestaShop replaces the taxes of the order details with a DELETE and an INSERT without a transaction
+        // (Order::updateOrderDetailTax(), also after the order got its state): a pull in between finds no taxes
+        if ($vat === 0.0 && $priceGross !== $price) {
+            throw new \RuntimeException(\sprintf(
+                'Order detail %s has taxed prices but no taxes in PrestaShop, so its tax rate is unknown',
+                $orderDetail['id_order_detail']
+            ));
+        }
+
         // the product name as ordered, PrestaShop appends the attributes of a variant
         return (new JtlCustomerOrderItem())
             ->setProductId($id)
             ->setName($orderDetail['product_name'])
-            ->setPrice((float)$orderDetail['unit_price_tax_excl'])
-            ->setPriceGross((float)$orderDetail['unit_price_tax_incl'])
+            ->setPrice($price)
+            ->setPriceGross($priceGross)
             ->setQuantity((float)$orderDetail['product_quantity'])
             ->setSku((string)$orderDetail['product_reference'])
             ->setType(JtlCustomerOrderItem::TYPE_PRODUCT)
-            ->setVat($this->getOrderDetailTaxRate((int)$orderDetail['id_order_detail']));
+            ->setVat($vat);
     }
 
     /**
