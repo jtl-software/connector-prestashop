@@ -71,8 +71,8 @@ final class ConnectorTest extends TestCase
     {
         $connector = new Connector();
 
-        // build-config.yaml in the project root defines version: 3.0.0
-        self::assertSame('3.0.0', $connector->getEndpointVersion());
+        // build-config.yaml in the project root defines version: 3.0.1
+        self::assertSame('3.0.1', $connector->getEndpointVersion());
     }
 
     // -------------------------------------------------------------------------

@@ -12,6 +12,8 @@ use Jtl\Connector\Core\Model\QueryFilter;
 use jtl\Connector\Presta\Controller\PaymentController;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Tests\Support\InMemorySyncErrorCollector;
+use Tests\Support\SqliteDb;
 
 /**
  * Testable subclass that:
@@ -271,6 +273,64 @@ final class PaymentControllerTest extends TestCase
         self::assertCount(1, $result);
         self::assertInstanceOf(JtlPayment::class, $result[0]);
         self::assertSame('100', $result[0]->getId()->getEndpoint());
+    }
+
+    public function testPullTakesEachPaymentOnceForTheFirstLinkedOrderOfItsReference(): void
+    {
+        // PrestaShop records one payment of the total amount for all orders of a split cart, which share the reference
+        $db = new SqliteDb(
+            'CREATE TABLE ps_orders (id_order INTEGER PRIMARY KEY, reference TEXT, module TEXT, payment TEXT)',
+            'CREATE TABLE ps_order_payment (id_order_payment INTEGER PRIMARY KEY, order_reference TEXT, amount TEXT,'
+            . ' payment_method TEXT, transaction_id TEXT, date_add TEXT)',
+            'CREATE TABLE jtl_connector_link_customer_order (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
+            'CREATE TABLE jtl_connector_link_payment (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
+            "INSERT INTO ps_orders VALUES (10, 'SPLIT', 'ps_wirepayment', 'Bank transfer'),"
+            . " (11, 'SPLIT', 'ps_wirepayment', 'Bank transfer'), (20, 'LOWEST-UNLINKED', 'paypal', 'PayPal'),"
+            . " (21, 'LOWEST-UNLINKED', 'paypal', 'PayPal'), (30, 'UNLINKED', 'paypal', 'PayPal'),"
+            . " (40, 'SINGLE', 'paypal', 'PayPal'), (50, 'NO-TRANSACTION', 'paypal', 'PayPal'),"
+            . " (60, 'PULLED', 'paypal', 'PayPal')",
+            'INSERT INTO jtl_connector_link_customer_order VALUES (10, 1), (11, 2), (21, 3), (40, 4), (50, 5), (60, 6)',
+            "INSERT INTO ps_order_payment VALUES (1, 'SPLIT', '65.26', 'paypal', 'tx-1', '2026-12-01 10:00:00'),"
+            . " (2, 'LOWEST-UNLINKED', '10.00', 'paypal', 'tx-2', '2026-12-01 10:00:00'),"
+            . " (3, 'UNLINKED', '10.00', 'paypal', 'tx-3', '2026-12-01 10:00:00'),"
+            . " (4, 'SINGLE', '19.99', 'paypal', 'tx-4', '2026-12-01 10:00:00'),"
+            . " (5, 'NO-TRANSACTION', '5.00', 'paypal', '', '2026-12-01 10:00:00'),"
+            . " (6, 'PULLED', '7.00', 'paypal', 'tx-6', '2026-12-01 10:00:00')",
+            'INSERT INTO jtl_connector_link_payment VALUES (6, 9)'
+        );
+        $this->controller->injectDb($db);
+
+        $pulled = [];
+        foreach ($this->controller->pull(new QueryFilter()) as $payment) {
+            $pulled[] = $payment->getId()->getEndpoint() . ' for order ' . $payment->getCustomerOrderId()->getEndpoint();
+        }
+        \sort($pulled);
+
+        self::assertSame(['1 for order 10', '2 for order 21', '4 for order 40'], $pulled);
+    }
+
+    public function testPullSkipsAPaymentThatCannotBeMappedAndCollectsItsError(): void
+    {
+        $broken                     = $this->basePaymentData();
+        $broken['id_order_payment'] = '101';
+        $broken['date_add']         = 'not a date';
+        $valid                      = $this->basePaymentData();
+        $valid['id_order_payment']  = '102';
+
+        $db = $this->createMock(Db::class);
+        $db->method('executeS')->willReturn([$broken, $valid]);
+        $this->controller->injectDb($db);
+        $collector = new InMemorySyncErrorCollector();
+        $this->controller->setSyncErrorCollector($collector);
+
+        $result = $this->controller->pull(new QueryFilter());
+
+        self::assertCount(1, $result);
+        self::assertSame('102', $result[0]->getId()->getEndpoint());
+        $errors = $collector->getAll();
+        self::assertCount(1, $errors);
+        self::assertSame('Payment', $errors[0]->getController());
+        self::assertSame('101', $errors[0]->getEntityId());
     }
 }
 

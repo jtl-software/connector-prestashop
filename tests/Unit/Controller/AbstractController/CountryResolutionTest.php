@@ -109,4 +109,27 @@ final class CountryResolutionTest extends TestCase
 
         self::assertSame('FR', $result);
     }
+
+    public function testGetJtlCountryIsoFromPrestaCountryIdReturnsEmptyStringForUnknownCountry(): void
+    {
+        // PrestaShop does not check that the country of an address exists
+        $this->db->method('executeS')
+            ->willReturn([]);
+
+        $result = $this->makeController()->exposeGetJtlCountryIso(999999);
+
+        self::assertSame('', $result);
+    }
+
+    public function testGetJtlCountryIsoFromPrestaCountryIdThrowsWhenTheQueryFails(): void
+    {
+        // an empty country would be linked and not pulled again once the database works again
+        $this->db->method('executeS')
+            ->willReturn(false);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Could not load the country with id "8" from PrestaShop');
+
+        $this->makeController()->exposeGetJtlCountryIso(8);
+    }
 }

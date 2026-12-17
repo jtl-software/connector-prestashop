@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace jtl\Connector\Presta\Controller;
 
 use DI\Container;
+use Jtl\Connector\Core\Definition\Action;
 use Jtl\Connector\Core\Model\AbstractModel;
 use Jtl\Connector\Core\Model\QueryFilter;
+use Jtl\Connector\Core\SyncError\SyncErrorCollectorAwareInterface;
+use Jtl\Connector\Core\SyncError\SyncErrorCollectorInterface;
 use jtl\Connector\Presta\Mapper\PrimaryKeyMapper;
 use jtl\Connector\Presta\Utils\QueryBuilder;
 use PrestaShopDatabaseException;
@@ -15,7 +18,7 @@ use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use WhiteCube\Lingua\Service;
 
-abstract class AbstractController implements LoggerAwareInterface
+abstract class AbstractController implements LoggerAwareInterface, SyncErrorCollectorAwareInterface
 {
     protected \Db $db;
 
@@ -26,6 +29,11 @@ abstract class AbstractController implements LoggerAwareInterface
     protected LoggerInterface $logger;
 
     protected PrimaryKeyMapper $mapper;
+
+    protected ?SyncErrorCollectorInterface $syncErrorCollector = null;
+
+    /** @var array<string, true>|null pull errors collected in this sync, by controller and id; loaded once */
+    private ?array $collectedPullErrors = null;
 
     protected const
         CATEGORY_LINKING_TABLE       = 'jtl_connector_link_category',
@@ -60,6 +68,93 @@ abstract class AbstractController implements LoggerAwareInterface
     public function setLogger(LoggerInterface $logger): void
     {
         $this->logger = $logger;
+    }
+
+    /**
+     * @param SyncErrorCollectorInterface $collector
+     * @return void
+     */
+    public function setSyncErrorCollector(SyncErrorCollectorInterface $collector): void
+    {
+        $this->syncErrorCollector  = $collector;
+        $this->collectedPullErrors = null;
+    }
+
+    /**
+     * Skips a record that the pull cannot map, instead of failing the whole pull: the record stays unlinked, so it
+     * would fail every following pull as well and keep JTL-Wawi from pulling all other records (CO-3860).
+     *
+     * The error is logged and collected with the PrestaShop id of the record; the core reports the collected errors to
+     * JTL-Wawi at the end of the sync (core.connector.finish). Every pull of a sync selects the record again, it is
+     * collected only once per sync.
+     *
+     * Known limitation: the pull queries select the unlinked records without order, so skipped records keep coming
+     * first. If a pull gets only records it has to skip, it returns none, and the following records of that type are
+     * not pulled until the skipped ones are fixed in PrestaShop.
+     *
+     * @param string     $controller JTL controller name, e.g. Controller::CUSTOMER_ORDER
+     * @param string     $endpointId PrestaShop id of the record
+     * @param \Throwable $error
+     * @return void
+     */
+    protected function skipPulledRecord(string $controller, string $endpointId, \Throwable $error): void
+    {
+        $this->logger->error(
+            \sprintf(
+                'Skipped %s %s in the pull, it is pulled again on the next sync: %s: %s',
+                $controller,
+                $endpointId,
+                \get_class($error),
+                $error->getMessage()
+            ),
+            ['exception' => $error]
+        );
+
+        if ($this->syncErrorCollector === null) {
+            return;
+        }
+
+        $key = $controller . "\0" . $endpointId;
+        try {
+            if ($this->collectedPullErrors === null) {
+                $collected = [];
+                foreach ($this->syncErrorCollector->getAll() as $entry) {
+                    if ($entry->getAction() === Action::PULL) {
+                        $collected[$entry->getController() . "\0" . $entry->getEntityId()] = true;
+                    }
+                }
+                $this->collectedPullErrors = $collected;
+            }
+
+            if (isset($this->collectedPullErrors[$key])) {
+                return;
+            }
+
+            // JTL-Wawi gets the errors of pushes with its own ids, so the message says which id this is
+            $this->syncErrorCollector->collect(
+                $controller,
+                Action::PULL,
+                $endpointId,
+                new \RuntimeException(
+                    \sprintf('PrestaShop id %s: %s', $endpointId, $error->getMessage()),
+                    0,
+                    $error
+                )
+            );
+            $this->collectedPullErrors[$key] = true;
+        } catch (\Throwable $collectError) {
+            // reporting the error must not fail the pull either
+            $this->logger->warning(
+                \sprintf(
+                    'Could not collect the sync error of %s %s: %s: %s',
+                    $controller,
+                    $endpointId,
+                    \get_class($collectError),
+                    $collectError->getMessage()
+                ),
+                ['exception' => $collectError]
+            );
+        }
     }
 
     /**
@@ -289,18 +384,33 @@ abstract class AbstractController implements LoggerAwareInterface
 
     /**
      * @param int|string $languageId
-     * @return string
+     * @return string the ISO code, or an empty string if PrestaShop has no country with this id
      * @throws PrestaShopDatabaseException
+     * @throws \RuntimeException If the country cannot be loaded.
      */
     protected function getJtlCountryIsoFromPrestaCountryId(int|string $languageId): string
     {
         $sql = (new QueryBuilder())
             ->select('iso_code')
             ->from('country')
-            ->where("id_country = $languageId");
+            ->where('id_country = ' . (int)$languageId);
 
-        /** @var array{0: array{iso_code: string}} $result */
+        /** @var array<int, array{iso_code: string}>|false $result */
         $result = $this->db->executeS($sql->build());
+        if (!\is_array($result)) {
+            // not an empty country: the record would be linked without it and not pulled again
+            throw new \RuntimeException(
+                \sprintf('Could not load the country with id "%s" from PrestaShop', $languageId)
+            );
+        }
+
+        if (!isset($result[0]['iso_code'])) {
+            // PrestaShop does not check that the country of an address exists, and a country can be deleted (CO-3860)
+            $this->logger->warning(\sprintf('Country with id "%s" not found in PrestaShop', $languageId));
+
+            return '';
+        }
+
         return $result[0]['iso_code'];
     }
 
@@ -338,6 +448,10 @@ abstract class AbstractController implements LoggerAwareInterface
 
         // if order table, check if order has deleted column
         if ($linkingTable === self::CUSTOMER_ORDER_LINKING_TABLE) {
+            // PrestaShop writes the items, carrier and cart rules of a new order after the order itself and gives it
+            // its state last: an order without state is still being created (or its creation failed)
+            $sql->where('pt.current_state > 0');
+
             $sql2 = \sprintf("SHOW COLUMNS FROM `%s%s` LIKE 'deleted';", \_DB_PREFIX_, $prestaTable);
             /** @var array<int, array<string, string>> $result */
             $result = $this->db->executeS($sql2);

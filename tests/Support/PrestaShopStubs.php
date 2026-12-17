@@ -867,16 +867,23 @@ if (!class_exists('Carrier')) {
         public const PS_CARRIERS_AND_CARRIER_MODULES = 2;
         public const PS_CARRIER_MODULES = 3;
 
-        public string $name = '';
+        /** Null as in PrestaShop, unless the constructor "loads" the carrier from $mockNames */
+        public ?string $name = null;
         public string $url = '';
         public bool $active = true;
 
         /** @var array<int, array<string,mixed>> */
         public static array $mockCarriers = [];
 
+        /** @var array<int, string> names of the carriers that the constructor loads, by id */
+        public static array $mockNames = [];
+
         public function __construct(?int $id = null)
         {
             $this->id = $id;
+            if ($id !== null && isset(static::$mockNames[$id])) {
+                $this->name = static::$mockNames[$id];
+            }
         }
 
         /** @return array<int, array<string,mixed>> */
@@ -888,6 +895,7 @@ if (!class_exists('Carrier')) {
         public static function resetMock(): void
         {
             static::$mockCarriers = [];
+            static::$mockNames    = [];
         }
     }
 }
@@ -1100,11 +1108,18 @@ if (!class_exists('OrderCarrier')) {
         public static bool $mockUpdateResult = true;
         public static bool $mockUpdateShouldThrow = false;
         public static string $mockUpdateExceptionMessage = '';
+        /** shipping costs of an order carrier that the constructor loads, i.e. with an id */
+        public static float $mockShippingCostTaxExcl = 0.0;
+        public static float $mockShippingCostTaxIncl = 0.0;
 
         public function __construct(?int $id = null)
         {
             $this->id = $id;
             $this->tracking_number = static::$mockTrackingNumber;
+            if ($id) {
+                $this->shipping_cost_tax_excl = static::$mockShippingCostTaxExcl;
+                $this->shipping_cost_tax_incl = static::$mockShippingCostTaxIncl;
+            }
         }
 
         public function update(bool $nullValues = false): bool
@@ -1122,7 +1137,19 @@ if (!class_exists('OrderCarrier')) {
             static::$mockUpdateResult = true;
             static::$mockUpdateShouldThrow = false;
             static::$mockUpdateExceptionMessage = '';
+            static::$mockShippingCostTaxExcl = 0.0;
+            static::$mockShippingCostTaxIncl = 0.0;
         }
+    }
+}
+
+// --- TaxCalculator ---
+if (!class_exists('TaxCalculator')) {
+    class TaxCalculator
+    {
+        public const ONE_TAX_ONLY_METHOD = 0;
+        public const COMBINE_METHOD = 1;
+        public const ONE_AFTER_ANOTHER_METHOD = 2;
     }
 }
 
