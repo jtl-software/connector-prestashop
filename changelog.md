@@ -1,4 +1,5 @@
 ## unreleased
+- CVE-2026-149603 - update symfony/http-foundation to 7.4.27: a crafted multipart request could make FileBag create an UploadedFile with a server path chosen by the client
 
 ## 3.0.0 _2026-11-12_
 - CO-3743 - PrestaShop 9 only: 3.0.0 requires PrestaShop 9.0 or later (and PHP 8.3)
