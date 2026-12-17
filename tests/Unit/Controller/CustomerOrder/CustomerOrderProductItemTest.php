@@ -228,6 +228,83 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
         $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
     }
 
+    public function testThrowsWhenALowPricedTaxedItemHasNoTaxes(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Order detail 11 has taxed prices but no taxes in PrestaShop');
+
+        $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '0.050000',
+            'unit_price_tax_incl' => '0.059500',
+            'product_quantity'    => '100',
+        ]));
+    }
+
+    public function testLowPricedUntaxedItemDoesNotUseStaleTaxRate(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '0.005000',
+            'unit_price_tax_incl' => '0.005000',
+        ]));
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testSmallestSavedPositiveProductPriceDoesNotUseStaleTaxRate(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '0.100001',
+            'unit_price_tax_incl' => '0.100001',
+            'ecotax'              => '0.100000',
+        ]));
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testRoundedEcotaxDoesNotLookLikeProductTax(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '0.105000',
+            'unit_price_tax_incl' => '0.124001',
+            'ecotax'              => '0.100000',
+            'ecotax_tax_rate'     => '19.000',
+        ]));
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testRoundedEcotaxRateDoesNotLookLikeProductTax(): void
+    {
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '110.000000',
+            'unit_price_tax_incl' => '129.000400',
+            'ecotax'              => '100.000000',
+            'ecotax_tax_rate'     => '19.000',
+        ]));
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
     public function testFreeItemWithoutTaxesHasTheTaxRateItWasCreatedWith(): void
     {
         // the prices of a free item cannot show that PrestaShop is replacing its taxes

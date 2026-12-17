@@ -447,11 +447,12 @@ class CustomerOrderController extends AbstractController implements PullInterfac
     {
         // the prices include the ecotax, which PrestaShop taxes with a rate of its own
         $ecotax       = (float)$orderDetail['ecotax'];
+        $ecotaxRate   = (float)$orderDetail['ecotax_tax_rate'];
         $productPrice = (float)$orderDetail['unit_price_tax_excl'] - $ecotax;
-        $productGross = (float)$orderDetail['unit_price_tax_incl']
-            - $ecotax * (1 + (float)$orderDetail['ecotax_tax_rate'] / 100);
-        // a cent covers the rounding of the prices
-        if ($productGross - $productPrice > 0.01) {
+        $productGross = (float)$orderDetail['unit_price_tax_incl'] - $ecotax * (1 + $ecotaxRate / 100);
+        // Prices and ecotax are saved to six decimals, the ecotax rate to three.
+        $tolerance = 0.000001001 + \abs($ecotaxRate) * 0.000000005 + \abs($ecotax) * 0.000005;
+        if ($productGross - $productPrice > $tolerance) {
             throw new \RuntimeException(\sprintf(
                 'Order detail %s has taxed prices but no taxes in PrestaShop, so its tax rate is unknown',
                 $orderDetail['id_order_detail']
@@ -461,7 +462,7 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         // the prices of a free product cannot show its taxes: the tax rate that PrestaShop saved when it created the
         // order detail, which changes no amount (PrestaShop keeps it when it recalculates the taxes for another
         // address)
-        if ($productPrice < 0.01) {
+        if (\abs($productPrice) < 0.0000005) {
             return (float)$orderDetail['tax_rate'];
         }
 

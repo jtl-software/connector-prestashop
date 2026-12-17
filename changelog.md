@@ -1,6 +1,7 @@
 ## unreleased
 - CO-3860 - fix a customer, order or payment that cannot be pulled blocking the whole pull: it is now skipped and reported to JTL-Wawi
 - CO-3861 - fix orders of a split cart being pulled with all items and the full payment of the cart
+- CO-3861 - fix tax detection for order items with sub-cent unit prices
 
 ## 3.0.0 _2026-11-12_
 - CO-3743 - PrestaShop 9 only: 3.0.0 requires PrestaShop 9.0 or later (and PHP 8.3)
