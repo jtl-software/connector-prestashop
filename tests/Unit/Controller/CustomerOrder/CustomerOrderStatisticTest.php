@@ -8,6 +8,7 @@ use Configuration;
 use Db;
 use Jtl\Connector\Core\Model\QueryFilter;
 use RuntimeException;
+use Tests\Support\SqliteDb;
 
 /**
  * Covers statistic() — counting unlinked orders available for pull.
@@ -77,5 +78,18 @@ final class CustomerOrderStatisticTest extends CustomerOrderControllerTestCase
         Configuration::set('jtlconnector_from_date', '2024-06-01');
 
         self::assertSame(4, $this->controller->statistic()->getAvailable());
+    }
+
+    public function testDoesNotCountOrdersThatPrestaShopIsStillCreating(): void
+    {
+        // like the pull: PrestaShop gives a new order its state after it wrote all its rows
+        $this->controller->injectDb(new SqliteDb(
+            'CREATE TABLE ps_orders (id_order INTEGER PRIMARY KEY, current_state INTEGER)',
+            'CREATE TABLE jtl_connector_link_customer_order (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
+            'INSERT INTO ps_orders VALUES (1, 2), (2, 0), (3, 5), (4, 3)',
+            'INSERT INTO jtl_connector_link_customer_order VALUES (3, 7)'
+        ));
+
+        self::assertSame(2, $this->controller->statistic()->getAvailable());
     }
 }

@@ -7,6 +7,7 @@ namespace jtl\Connector\Presta\Controller;
 use Jtl\Connector\Core\Controller\DeleteInterface;
 use Jtl\Connector\Core\Controller\PullInterface;
 use Jtl\Connector\Core\Controller\PushInterface;
+use Jtl\Connector\Core\Definition\Controller;
 use Jtl\Connector\Core\Definition\IdentityType;
 use Jtl\Connector\Core\Model\AbstractModel;
 use Jtl\Connector\Core\Model\Identity;
@@ -47,7 +48,11 @@ class CustomerController extends AbstractController implements PullInterface, Pu
 
         if (\is_array($results) && !empty($results)) {
             foreach ($results as $result) {
-                $jtlCustomers[] = $this->createJtlCustomer($result);
+                try {
+                    $jtlCustomers[] = $this->createJtlCustomer($result);
+                } catch (\Throwable $error) {
+                    $this->skipPulledRecord(Controller::CUSTOMER, (string)$result['id_customer'], $error);
+                }
             }
         }
 
@@ -107,7 +112,7 @@ class CustomerController extends AbstractController implements PullInterface, Pu
      *     phone_mobile: string,
      *     vat_number: string,
      *     dni: string,
-     *     iso_code: string,
+     *     iso_code: string|null,
      *     id_group: int
      * } $prestaCustomer
      * @return JtlCustomer
@@ -115,6 +120,14 @@ class CustomerController extends AbstractController implements PullInterface, Pu
      */
     protected function createJtlCustomer(array $prestaCustomer): JtlCustomer
     {
+        // the country is left-joined: PrestaShop does not check that the country of an address exists (CO-3860)
+        if ($prestaCustomer['iso_code'] === null) {
+            $this->logger->warning(\sprintf(
+                'Country of the address of customer %s not found in PrestaShop, the customer is pulled without country',
+                $prestaCustomer['id_customer']
+            ));
+        }
+
         $jtlCustomer = (new JtlCustomer())
             ->setId(new Identity((string)$prestaCustomer['id_customer']))
             ->setCustomerGroupId(new Identity((string)$prestaCustomer['id_group']))
@@ -123,7 +136,7 @@ class CustomerController extends AbstractController implements PullInterface, Pu
                 : new \DateTime($prestaCustomer['birthday']))
             ->setCity($prestaCustomer['city'])
             ->setCompany($prestaCustomer['company'])
-            ->setCountryIso($prestaCustomer['iso_code'])
+            ->setCountryIso($prestaCustomer['iso_code'] ?? '')
             ->setCreationDate(new \DateTime($prestaCustomer['date_add']))
             ->setCustomerNumber((string)$prestaCustomer['id_customer'])
             ->setEMail($prestaCustomer['email'])
