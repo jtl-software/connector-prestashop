@@ -1,7 +1,10 @@
 ## unreleased
+- CO-3861 - fix tax detection for order items with sub-cent unit prices
+
+## 3.0.1 _2026-12-17_
+- CVE-2026-149603 - update symfony/http-foundation to 7.4.27: a crafted multipart request could make FileBag create an UploadedFile with a server path chosen by the client
 - CO-3860 - fix a customer, order or payment that cannot be pulled blocking the whole pull: it is now skipped and reported to JTL-Wawi
 - CO-3861 - fix orders of a split cart being pulled with all items and the full payment of the cart
-- CO-3861 - fix tax detection for order items with sub-cent unit prices
 
 ## 3.0.0 _2026-11-12_
 - CO-3743 - PrestaShop 9 only: 3.0.0 requires PrestaShop 9.0 or later (and PHP 8.3)
