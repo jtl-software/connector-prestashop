@@ -42,6 +42,9 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
             'product_reference'    => 'SKU-001',
             'unit_price_tax_excl'  => '9.990000',
             'unit_price_tax_incl'  => '11.888100',
+            'tax_rate'             => '19.000',
+            'ecotax'               => '0.000000',
+            'ecotax_tax_rate'      => '0.000',
         ], $overrides);
     }
 
@@ -56,7 +59,8 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
             'CREATE TABLE ps_order_detail (id_order_detail INTEGER PRIMARY KEY, id_order INTEGER, product_id INTEGER,'
             . " product_attribute_id INTEGER DEFAULT 0, product_name TEXT, product_quantity INTEGER DEFAULT 1,"
             . " product_reference TEXT, unit_price_tax_excl TEXT DEFAULT '10.000000',"
-            . " unit_price_tax_incl TEXT DEFAULT '10.000000', tax_computation_method INTEGER DEFAULT 0)",
+            . " unit_price_tax_incl TEXT DEFAULT '10.000000', tax_computation_method INTEGER DEFAULT 0,"
+            . " tax_rate TEXT DEFAULT '0.000', ecotax TEXT DEFAULT '0.000000', ecotax_tax_rate TEXT DEFAULT '0.000')",
             'CREATE TABLE ps_order_detail_tax (id_order_detail INTEGER, id_tax INTEGER)',
             'CREATE TABLE ps_tax (id_tax INTEGER PRIMARY KEY, rate TEXT)',
             ...$inserts
@@ -171,8 +175,42 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
         );
 
         $result = $this->controller->exposeCreateJtlCustomerOrderItem(
+            $this->makeOrderDetail(['unit_price_tax_incl' => '9.990000', 'tax_rate' => '0.000'])
+        );
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testItemWithoutTaxesHasVatZeroAlsoWithTheTaxRateItWasCreatedWith(): void
+    {
+        // PrestaShop keeps the tax rate of the order detail when it recalculates the taxes for another address
+        // (OrderDetailUpdater::updateOrderDetailsTaxes()), so an untaxed item is not skipped on every sync
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem(
             $this->makeOrderDetail(['unit_price_tax_incl' => '9.990000'])
         );
+
+        self::assertSame(0.0, $result->getVat());
+    }
+
+    public function testItemWithTaxedEcotaxButWithoutTaxesHasVatZero(): void
+    {
+        // a product of 10.00 without taxes and an ecotax of 1.00 taxed with 19%: PrestaShop includes the ecotax in the
+        // prices, so they differ although the product has no taxes
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail([
+            'unit_price_tax_excl' => '11.000000',
+            'unit_price_tax_incl' => '11.190000',
+            'tax_rate'            => '0.000',
+            'ecotax'              => '1.000000',
+            'ecotax_tax_rate'     => '19.000',
+        ]));
 
         self::assertSame(0.0, $result->getVat());
     }
@@ -188,6 +226,20 @@ final class CustomerOrderProductItemTest extends CustomerOrderControllerTestCase
         $this->expectExceptionMessage('Order detail 11 has taxed prices but no taxes in PrestaShop');
 
         $this->controller->exposeCreateJtlCustomerOrderItem($this->makeOrderDetail());
+    }
+
+    public function testFreeItemWithoutTaxesHasTheTaxRateItWasCreatedWith(): void
+    {
+        // the prices of a free item cannot show that PrestaShop is replacing its taxes
+        $this->injectOrderTables(
+            "INSERT INTO ps_order_detail (id_order_detail, id_order, product_id, product_name) VALUES (11, 5, 5, 'x')"
+        );
+
+        $result = $this->controller->exposeCreateJtlCustomerOrderItem(
+            $this->makeOrderDetail(['unit_price_tax_excl' => '0.000000', 'unit_price_tax_incl' => '0.000000'])
+        );
+
+        self::assertSame(19.0, $result->getVat());
     }
 
     public function testThrowsWhenTheTaxesCannotBeLoaded(): void

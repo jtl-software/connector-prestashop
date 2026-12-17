@@ -275,15 +275,43 @@ final class PaymentControllerTest extends TestCase
         self::assertSame('100', $result[0]->getId()->getEndpoint());
     }
 
-    public function testPullTakesEachPaymentOnceForTheFirstLinkedOrderOfItsReference(): void
+    /**
+     * Gives the controller a Db with the payment and order tables of PrestaShop and the link tables of the connector.
+     *
+     * @param string ...$inserts INSERT statements for these tables
+     */
+    private function injectPaymentTables(string ...$inserts): void
     {
-        // PrestaShop records one payment of the total amount for all orders of a split cart, which share the reference
-        $db = new SqliteDb(
+        $this->controller->injectDb(new SqliteDb(
             'CREATE TABLE ps_orders (id_order INTEGER PRIMARY KEY, reference TEXT, module TEXT, payment TEXT)',
             'CREATE TABLE ps_order_payment (id_order_payment INTEGER PRIMARY KEY, order_reference TEXT, amount TEXT,'
             . ' payment_method TEXT, transaction_id TEXT, date_add TEXT)',
+            'CREATE TABLE ps_order_invoice_payment (id_order_invoice INTEGER, id_order_payment INTEGER, id_order INTEGER,'
+            . ' PRIMARY KEY (id_order_invoice, id_order_payment))',
             'CREATE TABLE jtl_connector_link_customer_order (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
             'CREATE TABLE jtl_connector_link_payment (endpoint_id INTEGER PRIMARY KEY, host_id INTEGER)',
+            ...$inserts
+        ));
+    }
+
+    /**
+     * @return string[] the pulled payments, as "<payment> for order <order>"
+     */
+    private function pullPayments(): array
+    {
+        $pulled = [];
+        foreach ($this->controller->pull(new QueryFilter()) as $payment) {
+            $pulled[] = $payment->getId()->getEndpoint() . ' for order ' . $payment->getCustomerOrderId()->getEndpoint();
+        }
+        \sort($pulled);
+
+        return $pulled;
+    }
+
+    public function testPullTakesEachPaymentOnceForTheFirstLinkedOrderOfItsReference(): void
+    {
+        // PrestaShop records one payment of the total amount for all orders of a split cart, which share the reference
+        $this->injectPaymentTables(
             "INSERT INTO ps_orders VALUES (10, 'SPLIT', 'ps_wirepayment', 'Bank transfer'),"
             . " (11, 'SPLIT', 'ps_wirepayment', 'Bank transfer'), (20, 'LOWEST-UNLINKED', 'paypal', 'PayPal'),"
             . " (21, 'LOWEST-UNLINKED', 'paypal', 'PayPal'), (30, 'UNLINKED', 'paypal', 'PayPal'),"
@@ -298,15 +326,29 @@ final class PaymentControllerTest extends TestCase
             . " (6, 'PULLED', '7.00', 'paypal', 'tx-6', '2026-12-01 10:00:00')",
             'INSERT INTO jtl_connector_link_payment VALUES (6, 9)'
         );
-        $this->controller->injectDb($db);
 
-        $pulled = [];
-        foreach ($this->controller->pull(new QueryFilter()) as $payment) {
-            $pulled[] = $payment->getId()->getEndpoint() . ' for order ' . $payment->getCustomerOrderId()->getEndpoint();
-        }
-        \sort($pulled);
+        self::assertSame(['1 for order 10', '2 for order 21', '4 for order 40'], $this->pullPayments());
+    }
 
-        self::assertSame(['1 for order 10', '2 for order 21', '4 for order 40'], $pulled);
+    public function testPullTakesAPaymentAssignedToTheInvoiceOfOneOrderOfItsReferenceForThisOrder(): void
+    {
+        // PrestaShop assigns a payment to the invoice of one order if it is added for this invoice (e.g. in the back
+        // office), and a payment of the reference to the invoice of every order of the reference that gets one
+        $this->injectPaymentTables(
+            "INSERT INTO ps_orders VALUES (10, 'ONE', 'paypal', 'PayPal'), (11, 'ONE', 'paypal', 'PayPal'),"
+            . " (20, 'NOT-YET-LINKED', 'paypal', 'PayPal'), (21, 'NOT-YET-LINKED', 'paypal', 'PayPal'),"
+            . " (30, 'ALL', 'paypal', 'PayPal'), (31, 'ALL', 'paypal', 'PayPal'), (40, 'OTHER', 'paypal', 'PayPal')",
+            'INSERT INTO jtl_connector_link_customer_order VALUES (10, 1), (11, 2), (20, 3), (30, 4), (31, 5), (40, 6)',
+            "INSERT INTO ps_order_payment VALUES (1, 'ONE', '20.00', 'paypal', 'tx-1', '2026-12-01 10:00:00'),"
+            . " (2, 'NOT-YET-LINKED', '20.00', 'paypal', 'tx-2', '2026-12-01 10:00:00'),"
+            . " (3, 'ALL', '40.00', 'paypal', 'tx-3', '2026-12-01 10:00:00'),"
+            . " (4, 'OTHER', '20.00', 'paypal', 'tx-4', '2026-12-01 10:00:00')",
+            // the invoice of an order of another reference does not count
+            'INSERT INTO ps_order_invoice_payment VALUES (1, 1, 11), (2, 2, 21), (3, 3, 30), (4, 3, 31), (5, 4, 10)'
+        );
+
+        // payment 2 waits until order 21 is linked
+        self::assertSame(['1 for order 11', '3 for order 30', '4 for order 40'], $this->pullPayments());
     }
 
     public function testPullSkipsAPaymentThatCannotBeMappedAndCollectsItsError(): void

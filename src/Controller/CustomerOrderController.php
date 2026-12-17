@@ -314,7 +314,10 @@ class CustomerOrderController extends AbstractController implements PullInterfac
              *     product_quantity: int|string,
              *     product_reference: string|null,
              *     unit_price_tax_excl: float|string,
-             *     unit_price_tax_incl: float|string
+             *     unit_price_tax_incl: float|string,
+             *     tax_rate: float|string,
+             *     ecotax: float|string,
+             *     ecotax_tax_rate: float|string
              *     } $orderDetail
              */
             $jtlOrderItems[] = $this->createJtlCustomerOrderItem($orderDetail);
@@ -333,12 +336,15 @@ class CustomerOrderController extends AbstractController implements PullInterfac
      *     product_quantity: int|string,
      *     product_reference: string|null,
      *     unit_price_tax_excl: float|string,
-     *     unit_price_tax_incl: float|string
+     *     unit_price_tax_incl: float|string,
+     *     tax_rate: float|string,
+     *     ecotax: float|string,
+     *     ecotax_tax_rate: float|string
      *     } $orderDetail
      *
      * @return JtlCustomerOrderItem
      * @throws \PrestaShopDatabaseException
-     * @throws \RuntimeException If the taxes cannot be loaded, or the item is taxed but has no tax rate.
+     * @throws \RuntimeException If the tax rate of the item cannot be determined.
      */
     protected function createJtlCustomerOrderItem(array $orderDetail): JtlCustomerOrderItem
     {
@@ -348,54 +354,55 @@ class CustomerOrderController extends AbstractController implements PullInterfac
             $id = new Identity(\sprintf('%s_%s', $orderDetail['product_id'], $orderDetail['product_attribute_id']));
         }
 
-        $price      = (float)$orderDetail['unit_price_tax_excl'];
-        $priceGross = (float)$orderDetail['unit_price_tax_incl'];
-        $vat        = $this->getOrderDetailTaxRate((int)$orderDetail['id_order_detail']);
-        // PrestaShop replaces the taxes of the order details with a DELETE and an INSERT without a transaction
-        // (Order::updateOrderDetailTax(), also after the order got its state): a pull in between finds no taxes
-        if ($vat === 0.0 && $priceGross !== $price) {
-            throw new \RuntimeException(\sprintf(
-                'Order detail %s has taxed prices but no taxes in PrestaShop, so its tax rate is unknown',
-                $orderDetail['id_order_detail']
-            ));
-        }
-
         // the product name as ordered, PrestaShop appends the attributes of a variant
         return (new JtlCustomerOrderItem())
             ->setProductId($id)
             ->setName($orderDetail['product_name'])
-            ->setPrice($price)
-            ->setPriceGross($priceGross)
+            ->setPrice((float)$orderDetail['unit_price_tax_excl'])
+            ->setPriceGross((float)$orderDetail['unit_price_tax_incl'])
             ->setQuantity((float)$orderDetail['product_quantity'])
             ->setSku((string)$orderDetail['product_reference'])
             ->setType(JtlCustomerOrderItem::TYPE_PRODUCT)
-            ->setVat($vat);
+            ->setVat($this->getOrderDetailTaxRate($orderDetail));
     }
 
     /**
      * Returns the tax rate of an order detail as PrestaShop computes it for the order (Order::setProductPrices() with
-     * OrderDetail::getTaxCalculatorStatic() and TaxCalculator::getTotalRate()), 0 for an order detail without taxes.
+     * OrderDetail::getTaxCalculatorStatic() and TaxCalculator::getTotalRate()).
      *
      * Not with getTaxCalculatorStatic(): it takes a failed query for an order detail without taxes, so the order would
      * be linked with the tax rate 0.
      *
-     * @param int $orderDetailId
+     * @param array $orderDetail
+     * @phpstan-param array{
+     *     id_order_detail: int|string,
+     *     unit_price_tax_excl: float|string,
+     *     unit_price_tax_incl: float|string,
+     *     tax_rate: float|string,
+     *     ecotax: float|string,
+     *     ecotax_tax_rate: float|string
+     *     } $orderDetail
      *
      * @return float
      * @throws \PrestaShopDatabaseException
-     * @throws \RuntimeException If the taxes cannot be loaded.
+     * @throws \RuntimeException If the taxes cannot be loaded, or are missing although the prices are taxed.
      */
-    protected function getOrderDetailTaxRate(int $orderDetailId): float
+    protected function getOrderDetailTaxRate(array $orderDetail): float
     {
         $sql   = (new QueryBuilder())
             ->select('t.rate, d.tax_computation_method')
             ->from('order_detail_tax', 'odt')
             ->innerJoin('order_detail', 'd', 'd.id_order_detail = odt.id_order_detail')
             ->leftJoin('tax', 't', 't.id_tax = odt.id_tax')
-            ->where('odt.id_order_detail = ' . $orderDetailId);
+            ->where('odt.id_order_detail = ' . (int)$orderDetail['id_order_detail']);
         $taxes = $this->db->executeS($sql->build());
         if (!\is_array($taxes)) {
-            throw new \RuntimeException(\sprintf('Could not load the taxes of order detail %s', $orderDetailId));
+            throw new \RuntimeException(
+                \sprintf('Could not load the taxes of order detail %s', $orderDetail['id_order_detail'])
+            );
+        }
+        if ($taxes === []) {
+            return $this->getTaxRateWithoutTaxRows($orderDetail);
         }
 
         $rates             = [];
@@ -416,6 +423,49 @@ class CustomerOrderController extends AbstractController implements PullInterfac
         }
 
         return (float)\array_sum($rates);
+    }
+
+    /**
+     * An order detail without taxes is untaxed, unless PrestaShop is just replacing its taxes, which it does with a
+     * DELETE and an INSERT without a transaction: in Order::updateOrderDetailTax() (also after the order got its state)
+     * and in OrderDetailUpdater::updateOrderDetailsTaxes() (when the order is edited in the back office).
+     *
+     * @param array $orderDetail
+     * @phpstan-param array{
+     *     id_order_detail: int|string,
+     *     unit_price_tax_excl: float|string,
+     *     unit_price_tax_incl: float|string,
+     *     tax_rate: float|string,
+     *     ecotax: float|string,
+     *     ecotax_tax_rate: float|string
+     *     } $orderDetail
+     *
+     * @return float
+     * @throws \RuntimeException If the prices of the order detail are taxed.
+     */
+    private function getTaxRateWithoutTaxRows(array $orderDetail): float
+    {
+        // the prices include the ecotax, which PrestaShop taxes with a rate of its own
+        $ecotax       = (float)$orderDetail['ecotax'];
+        $productPrice = (float)$orderDetail['unit_price_tax_excl'] - $ecotax;
+        $productGross = (float)$orderDetail['unit_price_tax_incl']
+            - $ecotax * (1 + (float)$orderDetail['ecotax_tax_rate'] / 100);
+        // a cent covers the rounding of the prices
+        if ($productGross - $productPrice > 0.01) {
+            throw new \RuntimeException(\sprintf(
+                'Order detail %s has taxed prices but no taxes in PrestaShop, so its tax rate is unknown',
+                $orderDetail['id_order_detail']
+            ));
+        }
+
+        // the prices of a free product cannot show its taxes: the tax rate that PrestaShop saved when it created the
+        // order detail, which changes no amount (PrestaShop keeps it when it recalculates the taxes for another
+        // address)
+        if ($productPrice < 0.01) {
+            return (float)$orderDetail['tax_rate'];
+        }
+
+        return 0.0;
     }
 
     /**

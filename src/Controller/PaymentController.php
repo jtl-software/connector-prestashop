@@ -26,8 +26,22 @@ class PaymentController extends AbstractController implements PullInterface
         $queryBuilder->setUsePrefix(false);
 
         // PrestaShop links a payment to the order reference, which all orders of a split cart share, and records one
-        // payment of the total amount for all of them. The payment is pulled once, for the first linked order of the
-        // reference, so that JTL-Wawi does not book the full amount on every one of these orders (CO-3861).
+        // payment of the total amount for all of them. A payment that PrestaShop assigned to the invoice of one order
+        // of the reference only (Order::addOrderPayment() with an invoice, e.g. in the back office) is pulled for this
+        // order once it is linked. Any other payment is pulled once, for the first linked order of the reference, so
+        // that JTL-Wawi does not book the full amount on every one of these orders (CO-3861).
+        $invoiceOrdersOfPayment      = \sprintf(
+            'SELECT COUNT(DISTINCT ip.id_order) FROM %sorder_invoice_payment ip'
+            . ' INNER JOIN %sorders io ON io.id_order = ip.id_order'
+            . ' WHERE ip.id_order_payment = p.id_order_payment AND io.reference = p.order_reference',
+            \_DB_PREFIX_,
+            \_DB_PREFIX_
+        );
+        $invoiceOfOrder              = \sprintf(
+            'SELECT 1 FROM %sorder_invoice_payment op'
+            . ' WHERE op.id_order_payment = p.id_order_payment AND op.id_order = o.id_order',
+            \_DB_PREFIX_
+        );
         $lowerLinkedOrderOfReference = \sprintf(
             'SELECT 1 FROM %sorders fo INNER JOIN %s fl ON fl.endpoint_id = fo.id_order'
             . ' WHERE fo.reference = p.order_reference AND fo.id_order < o.id_order',
@@ -43,7 +57,12 @@ class PaymentController extends AbstractController implements PullInterface
             ->leftJoin(self::PAYMENT_LINKING_TABLE, 'l', 'p.id_order_payment = l.endpoint_id')
             ->where('l.host_id IS NULL')
             ->where("p.transaction_id != ''")
-            ->where('NOT EXISTS (' . $lowerLinkedOrderOfReference . ')')
+            ->where(\sprintf(
+                '(((%1$s) = 1 AND EXISTS (%2$s)) OR ((%1$s) != 1 AND NOT EXISTS (%3$s)))',
+                $invoiceOrdersOfPayment,
+                $invoiceOfOrder,
+                $lowerLinkedOrderOfReference
+            ))
             ->limit($queryFilter->getLimit());
 
         /** @var array<int, array<string, string>> $prestaPayments */
